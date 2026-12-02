@@ -6,6 +6,8 @@ unit definitions throughout the whole bim2sim chain. To get the correct units
 when loading the IFC we convert IFC units to pint units.
 """
 
+import re
+
 from pint import UnitRegistry, set_application_registry
 
 # to avoid temperature problems
@@ -53,20 +55,56 @@ ifc_pint_unitmap = {
 }
 
 
+def _parse_conversion_based_unit(unit_entity):
+    """Convert an IfcConversionBasedUnit(WithOffset) such as FOOT or DEGREE.
+
+    The pint unit with the same name is used when pint knows it and it agrees
+    with the IFC conversion factor (FOOT -> foot, DEGREE -> degree). Otherwise
+    a unit is defined from the IFC conversion factor itself, so the value in
+    the file is never read in the wrong unit.
+    """
+    factor = unit_entity.ConversionFactor.ValueComponent.wrappedValue
+    base_unit = parse_ifc(unit_entity.ConversionFactor.UnitComponent)
+    expected = (factor * base_unit).to_base_units()
+    offset = getattr(unit_entity, 'ConversionOffset', None) or 0
+    name = unit_entity.Name.strip().lower()
+    candidates = (name, name.replace(' ', '_'), 'degree_' + name)
+    if offset:
+        # Exporters disagree on how factor and offset combine (for FAHRENHEIT
+        # some write 5/9, others 1.8), so only trust a temperature unit that
+        # pint knows by name, where the offset is built in.
+        for candidate in candidates:
+            try:
+                unit = ureg.parse_units(candidate)
+            except Exception:
+                continue
+            if (1 * unit).dimensionality == expected.dimensionality:
+                return unit
+        raise NotImplementedError(
+            f"Unknown unit with conversion offset: {unit_entity.Name}")
+    for candidate in candidates:
+        try:
+            unit = ureg.parse_units(candidate)
+        except Exception:
+            continue
+        actual = (1 * unit).to_base_units()
+        if actual.units == expected.units and \
+                abs(actual.magnitude - expected.magnitude) <= \
+                1e-6 * abs(expected.magnitude):
+            return unit
+    pint_name = 'ifc_' + re.sub(r'\W+', '_', name).strip('_')
+    if pint_name not in ureg:
+        ureg.define(f'{pint_name} = {factor!r} * {base_unit}')
+    return ureg.parse_units(pint_name)
+
+
 def parse_ifc(unit_entity):
-    """"""
+    """Convert an IFC unit entity into a pint unit."""
     unit_type = unit_entity.is_a()
     if unit_type == 'IfcDerivedUnit':
         unit = ureg.dimensionless
         for element in unit_entity.Elements:
-            prefix_string = \
-                element.Unit.Prefix.lower() if element.Unit.Prefix else ''
-            unit_part = ureg.parse_units('{}{}'.format(prefix_string,
-                                                       ifc_pint_unitmap[
-                                                           element.Unit.Name]))
-            if element.Unit.Dimensions:
-                unit_part = unit_part ** element.Dimensions
-            unit = unit * unit_part ** element.Exponent
+            unit = unit * parse_ifc(element)
         return unit
     elif unit_type == 'IfcSIUnit':
         prefix_string = unit_entity.Prefix.lower() if unit_entity.Prefix else ''
@@ -77,16 +115,7 @@ def parse_ifc(unit_entity):
         'IfcConversionBasedUnit',
         'IfcConversionBasedUnitWithOffset'
     ]:
-        # we use pint conversions instead IFC ones (ignoring ConversionOffset &
-        # ConversionFactor)
-        unit_component = unit_entity.ConversionFactor.UnitComponent
-        prefix_string = unit_component.Prefix.lower() if \
-            unit_component.Prefix else ''
-        unit = ureg.parse_units(
-            '{}{}'.format(prefix_string, ifc_pint_unitmap[unit_component.Name]))
-        if unit_component.Dimensions:
-            unit = unit ** unit_component.Dimensions
-        return unit
+        return _parse_conversion_based_unit(unit_entity)
     elif unit_type == 'IfcMonetaryUnit':
         currency = unit_entity.Currency
         try:
@@ -95,22 +124,9 @@ def parse_ifc(unit_entity):
             unit = ureg.dimensionless
         return unit
     elif unit_type == 'IfcDerivedUnitElement':
-        unit = ureg.dimensionless
-        prefix_string = \
-            unit_type.Unit.Prefix.lower() if unit_type.Unit.Prefix else ''
-        unit_part = ureg.parse_units('{}{}'.format(prefix_string,
-                                                   ifc_pint_unitmap[
-                                                       unit_type.Unit.Name]))
-        if unit_type.Unit.Dimensions:
-            unit_part = unit_part ** unit_type.Dimensions
-        unit = unit * unit_part ** unit_type.Exponent
-        return unit
+        return parse_ifc(unit_entity.Unit) ** unit_entity.Exponent
     elif unit_type == 'IfcMeasureWithUnit':
-        unit_component = unit_entity.UnitComponent
-        unit = ureg.parse_units(ifc_pint_unitmap[unit_component.Name])
-        if unit_component.Dimensions:
-            unit = unit ** unit_component.Dimensions
-        return unit
+        return parse_ifc(unit_entity.UnitComponent)
     else:
         raise NotImplementedError(f"Found {unit_type} and can't convert it to"
                                   f"Pint unit in Python.")
