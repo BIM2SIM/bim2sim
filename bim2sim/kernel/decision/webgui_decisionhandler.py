@@ -13,7 +13,7 @@ from typing import List, Dict, Any, Optional
 
 from bim2sim.kernel.decision.decisionhandler import DecisionHandler
 from bim2sim.kernel.decision import (
-    DecisionBunch, ListDecision, RealDecision, BoolDecision
+    DecisionBunch, ListDecision, RealDecision, BoolDecision, GuidDecision
 )
 
 logger = logging.getLogger(__name__)
@@ -25,8 +25,34 @@ class WebGUIDecisionHandler(DecisionHandler):
     # Shared state - accessible by Flask server
     _instance: Optional['WebGUIDecisionHandler'] = None
 
-    def __init__(self, socketio=None):
+    def __init__(self, socketio=None, decision_set: Optional[Dict] = None,
+                 decision_mode: str = 'prefill', progress_callback=None):
+        """
+        Args:
+            socketio: SocketIO instance for broadcasting.
+            decision_set: A stored decision set (see gui/decision_sets.py)
+                or None. Its answers are applied by global key.
+            progress_callback: Called with {global_key: entry} (all answers
+                given so far in this run) after every answered bunch. Used
+                to save progress, so it is not lost if the run never ends.
+            decision_mode: 'prefill' shows the stored answer as preset in
+                the frontend, the user still confirms it. 'auto' answers
+                matching decisions silently; only unknown or invalid ones
+                are shown.
+        """
         super().__init__()
+
+        self.progress_callback = progress_callback
+        # Everything answered in this run, keyed by global_key
+        self.answered: Dict[str, Dict[str, Any]] = {}
+
+        self.decision_set = decision_set
+        self.decision_mode = (decision_mode if decision_mode in
+                              ('prefill', 'auto') else 'prefill')
+        # Bookkeeping for the run record
+        self._auto_keys = set()
+        self._prefilled_keys = set()
+        self._asked_keys = set()
 
         # Pending decisions waiting for answers
         self.pending_bunch: Optional[DecisionBunch] = None
@@ -37,6 +63,10 @@ class WebGUIDecisionHandler(DecisionHandler):
 
         # Threading event to wait for answers
         self.answer_event = threading.Event()
+
+        # Question/type/options of every decision seen in this run, keyed by
+        # global_key. Used to make stored decision sets readable.
+        self.decision_meta: Dict[str, Dict[str, Any]] = {}
 
         # Status
         self.is_waiting = False
@@ -55,6 +85,94 @@ class WebGUIDecisionHandler(DecisionHandler):
         return cls._instance
 
     def get_answers_for_bunch(self, bunch: DecisionBunch) -> list:
+        """Answer a bunch (from a decision set and/or the Web-GUI) and
+        record the answers, so progress survives an unfinished run."""
+        answers = self._collect_answers(bunch)
+        self._record_answers(bunch, answers)
+        return answers
+
+    def _record_answers(self, bunch: DecisionBunch, answers: list):
+        """Remember the answers and hand them to the progress callback."""
+        changed = False
+        unkeyed = sum(1 for d in bunch if not d.global_key)
+        logger.info(
+            f"Recording {len(bunch)} answered decisions for the decision "
+            f"set ({unkeyed} without global key cannot be saved)")
+        for decision, answer in zip(bunch, answers):
+            key = decision.global_key
+            if not key:
+                continue
+            try:
+                entry = self._serialize_answer(answer)
+                info = self.decision_meta.get(key, {})
+                entry['question'] = info.get('question')
+                entry['type'] = info.get('type')
+                if info.get('options'):
+                    entry['options'] = info['options']
+                if info.get('option_values'):
+                    entry['option_values'] = info['option_values']
+                entry['origin'] = 'auto' if key in self._auto_keys else 'run'
+                # Order in which the decisions came up (JSON objects are
+                # re-sorted by the API, so the order is stored explicitly)
+                entry['seq'] = (self.answered[key]['seq']
+                                if key in self.answered
+                                else len(self.answered))
+                self.answered[key] = entry
+                changed = True
+            except Exception as e:
+                logger.debug(f"Could not record answer for {key}: {e}")
+        if changed and self.progress_callback:
+            try:
+                self.progress_callback(self.answered)
+            except Exception as e:
+                logger.warning(f"Could not save decision progress: {e}")
+
+    def _record_pending(self, bunch: DecisionBunch):
+        """Save decisions that are being asked right now as 'open' entries.
+
+        They show up in the decision set before they are answered, so a
+        stopped run still tells which questions were open, and they can be
+        prepared in the set. An answer replaces the entry.
+        """
+        changed = False
+        for decision in bunch:
+            key = decision.global_key
+            if not key or key in self.answered:
+                continue
+            info = self.decision_meta.get(key, {})
+            entry = {
+                'value': None,
+                'pending': True,
+                'question': info.get('question'),
+                'type': info.get('type'),
+                'origin': 'run',
+                'seq': len(self.answered),
+            }
+            if info.get('options'):
+                entry['options'] = info['options']
+            if info.get('option_values'):
+                entry['option_values'] = info['option_values']
+            self.answered[key] = entry
+            changed = True
+        if changed and self.progress_callback:
+            try:
+                self.progress_callback(self.answered)
+            except Exception as e:
+                logger.warning(f"Could not save open decisions: {e}")
+
+    @staticmethod
+    def _serialize_answer(answer) -> Dict[str, Any]:
+        """JSON form of an answer, matching bim2sim's decisions.json."""
+        if answer is None:
+            return {'value': None}
+        if hasattr(answer, 'magnitude') and hasattr(answer, 'units'):
+            return {'value': float(answer.magnitude),
+                    'unit': str(answer.units)}
+        if isinstance(answer, (set, frozenset)):
+            return {'value': sorted(answer)}
+        return {'value': WebGUIDecisionHandler._safe_json(answer)}
+
+    def _collect_answers(self, bunch: DecisionBunch) -> list:
         """
         Wait for answers from the Web-GUI.
 
@@ -63,9 +181,56 @@ class WebGUIDecisionHandler(DecisionHandler):
         if not bunch:
             return []
 
+        for decision in bunch:
+            self._record_meta(decision)
+
+        # 'auto' mode: answer everything the stored set can answer
+        auto_answers: Dict[int, Any] = {}
+        if self.decision_set and self.decision_mode == 'auto':
+            for i, decision in enumerate(bunch):
+                found, value = self._auto_answer(decision)
+                if found:
+                    auto_answers[i] = value
+                    if decision.global_key:
+                        self._auto_keys.add(decision.global_key)
+
+        if auto_answers:
+            logger.info(f"Answered {len(auto_answers)} of {len(bunch)} "
+                        f"decisions from decision set "
+                        f"'{self.decision_set.get('name')}'")
+        if len(auto_answers) == len(bunch):
+            return [auto_answers[i] for i in range(len(bunch))]
+
+        open_bunch = DecisionBunch(
+            d for i, d in enumerate(bunch) if i not in auto_answers)
+        for decision in open_bunch:
+            if decision.global_key:
+                self._asked_keys.add(decision.global_key)
+
+        answers = self._ask_frontend(open_bunch)
+
+        if not auto_answers:
+            return answers
+        merged, open_iter = [], iter(answers)
+        for i in range(len(bunch)):
+            merged.append(auto_answers[i] if i in auto_answers
+                          else next(open_iter))
+        return merged
+
+    def _ask_frontend(self, bunch: DecisionBunch) -> list:
+        """Show the bunch in the frontend and wait for the answers."""
         # Prepare decisions for frontend
         self.pending_bunch = bunch
         self.pending_decisions_data = self._serialize_bunch(bunch)
+        self._record_pending(bunch)
+        if self.decision_set:
+            n_pre = sum(1 for d in self.pending_decisions_data
+                        if d.get('prefill') is not None)
+            n_key = sum(1 for d in bunch if d.global_key)
+            logger.info(
+                f"Decision set '{self.decision_set.get('name')}' "
+                f"({self.decision_mode}): {n_pre} of {len(bunch)} decisions "
+                f"prefilled, {n_key} of them have a global key")
         self.received_answers = {}
         self.answer_event.clear()
         self.is_waiting = True
@@ -121,6 +286,16 @@ class WebGUIDecisionHandler(DecisionHandler):
                 except Exception as e:
                     logger.warning(f"Error getting options for decision {i}: {e}")
 
+                # Preset from a stored decision set
+                if self.decision_set and self.decision_mode == 'prefill':
+                    preset = self._prefill_value(decision)
+                    if preset is not None:
+                        decision_data['prefill'] = preset
+                        decision_data['prefill_source'] = (
+                            self.decision_set.get('name') or 'Decision-Set')
+                        if decision.global_key:
+                            self._prefilled_keys.add(decision.global_key)
+
                 decisions_data.append(decision_data)
 
             except Exception as e:
@@ -138,6 +313,143 @@ class WebGUIDecisionHandler(DecisionHandler):
                 })
 
         return decisions_data
+
+    # ------------------------------------------------------------------
+    # Decision set support
+    # ------------------------------------------------------------------
+
+    def _record_meta(self, decision):
+        """Remember question/type/options, so stored sets are readable."""
+        if not decision.global_key:
+            return
+        try:
+            # Only list decisions have real choices (get_options() just
+            # returns the generic skip/cancel entries)
+            options = None
+            option_values = None
+            if isinstance(decision, ListDecision):
+                labels = getattr(decision, 'labels', None)
+                options = (list(labels) if labels
+                           else [str(item) for item in decision.items])
+                # The actual values behind the labels, so a stored answer
+                # can be edited later. Only if they survive JSON unchanged.
+                if all(isinstance(i, (str, int, float, bool))
+                       for i in decision.items):
+                    option_values = list(decision.items)
+            self.decision_meta[decision.global_key] = {
+                'question': self.get_question(decision),
+                'type': type(decision).__name__,
+                'options': options,
+                'option_values': option_values,
+            }
+        except Exception as e:
+            logger.debug(f"Could not record meta for {decision.global_key}: {e}")
+
+    def _find_stored(self, decision) -> Optional[Dict[str, Any]]:
+        """Entry of the decision set that answers this decision, if any."""
+        if not self.decision_set:
+            return None
+        stored = self.decision_set.get('decisions', {})
+        entry = None
+        if decision.global_key and decision.global_key in stored:
+            entry = stored[decision.global_key]
+        else:
+            for key in (decision.representative_global_keys or []):
+                if key in stored:
+                    entry = stored[key]
+                    break
+        # An entry that was only seen as an open question has no answer
+        if entry is not None and entry.get('pending'):
+            return None
+        return entry
+
+    def _stored_value(self, decision, entry):
+        """Turn a stored answer into the value bim2sim expects.
+
+        Returns (ok, value). ok is False if the stored answer cannot be
+        used for this decision (type mismatch, no longer a valid choice).
+        """
+        raw = entry.get('value')
+        try:
+            if isinstance(decision, ListDecision):
+                if raw in decision.items:
+                    return True, raw
+                return False, None
+
+            if isinstance(decision, RealDecision):
+                if raw is None:
+                    return False, None
+                unit = entry.get('unit')
+                if unit and unit != str(decision.unit):
+                    quantity = decision.unit._REGISTRY.Quantity(
+                        float(raw), unit).to(decision.unit)
+                else:
+                    quantity = float(raw) * decision.unit
+                return bool(decision.validate(quantity)), quantity
+
+            if isinstance(decision, BoolDecision):
+                if isinstance(raw, bool):
+                    return True, raw
+                return False, None
+
+            if isinstance(decision, GuidDecision):
+                if raw is None:
+                    return False, None
+                value = decision.deserialize_value(raw)
+                return bool(decision.validate(value)), value
+
+            # StringDecision and anything else with plain values
+            value = decision.deserialize_value(raw)
+            return bool(decision.validate(value)), value
+        except Exception as e:
+            logger.debug(f"Stored value unusable for {decision.global_key}: {e}")
+            return False, None
+
+    def _auto_answer(self, decision):
+        """(found, value) for 'auto' mode."""
+        entry = self._find_stored(decision)
+        if entry is None or entry.get('value') is None:
+            # No stored answer, or the decision was skipped back then.
+            # A skip is not applied silently: the question is asked again.
+            return False, None
+        ok, value = self._stored_value(decision, entry)
+        return ok, value
+
+    def _prefill_value(self, decision):
+        """Frontend representation of the stored answer, or None.
+
+        List: option index as string, Real: number in the decision's unit,
+        Bool: bool, String: text. GUID decisions are not prefilled (the
+        frontend has no suitable input for them yet).
+        """
+        entry = self._find_stored(decision)
+        if entry is None or entry.get('value') is None:
+            return None
+        ok, value = self._stored_value(decision, entry)
+        if not ok:
+            return None
+        if isinstance(decision, ListDecision):
+            return str(decision.items.index(value))
+        if isinstance(decision, RealDecision):
+            return float(value.to(decision.unit).magnitude)
+        if isinstance(decision, BoolDecision):
+            return value
+        if isinstance(decision, GuidDecision):
+            return None
+        return self._safe_json(value)
+
+    def decision_set_summary(self) -> Optional[Dict[str, Any]]:
+        """What the decision set did in this run (for the run record)."""
+        if not self.decision_set:
+            return None
+        return {
+            'set_id': self.decision_set.get('id'),
+            'name': self.decision_set.get('name'),
+            'mode': self.decision_mode,
+            'auto_answered': len(self._auto_keys),
+            'prefilled': len(self._prefilled_keys),
+            'asked': len(self._asked_keys),
+        }
 
     @staticmethod
     def _safe_json(obj):

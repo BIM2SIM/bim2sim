@@ -261,6 +261,20 @@ document.addEventListener('alpine:init', () => {
         }
     });
 
+    // Pending decisions, shared so the navigation, a banner and the window
+    // title can show them without opening the Decisions tab. The Decisions
+    // component polls the server anyway and reports the count here.
+    Alpine.store('decisions', {
+        count: 0,
+        baseTitle: document.title || 'bim2sim GUI',
+
+        setCount(n) {
+            this.count = n;
+            // Visible in the browser tab even when another window is in front
+            document.title = (n > 0 ? `(${n}) ` : '') + this.baseTitle;
+        }
+    });
+
     Alpine.data('app', () => ({
         // State
         currentView: 'projects',
@@ -410,6 +424,18 @@ document.addEventListener('alpine:init', () => {
         copiedPathRunId: null,
         loadingRunDetail: false,
 
+        // Decision sets state
+        decisionSets: [],
+        loadingSets: false,
+        openSetId: null,
+        openSet: null,
+        loadingSet: false,
+        setEdits: {},
+        setRemoved: [],
+        setSaving: false,
+        setMessage: null,
+        setError: null,
+
         // Create form state
         showCreateForm: false,
         editingProjectId: null,  // null = create, string = edit
@@ -437,6 +463,7 @@ document.addEventListener('alpine:init', () => {
                     this.selectedProject.status = data.status;
                     // Refresh run history so the finished/failed run appears
                     this.loadRuns(data.project_id);
+                    this.loadSets(data.project_id);
                 }
             });
         },
@@ -626,7 +653,260 @@ document.addEventListener('alpine:init', () => {
             };
             this.expandedRunId = null;
             this.expandedRunDetail = null;
+            this.openSetId = null;
+            this.openSet = null;
+            this.setMessage = null;
+            this.setError = null;
             this.loadRuns(project.id);
+            this.loadSets(project.id);
+        },
+
+        // ---------------- Decision sets ----------------
+
+        async loadSets(projectId) {
+            this.loadingSets = true;
+            try {
+                const response = await fetch(`/api/projects/${projectId}/decision-sets`);
+                if (!response.ok) throw new Error('Failed to load decision sets');
+                const data = await response.json();
+                this.decisionSets = data.decision_sets || [];
+            } catch (error) {
+                console.error('Error loading decision sets:', error);
+                this.decisionSets = [];
+            } finally {
+                this.loadingSets = false;
+            }
+        },
+
+        // Which set (and how) the next run uses. Saved right away.
+        async saveSetChoice() {
+            if (!this.selectedProject) return;
+            this.setError = null;
+            try {
+                const response = await fetch(`/api/projects/${this.selectedProject.id}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        decision_set: this.selectedProject.decision_set || '',
+                        decision_mode: this.selectedProject.decision_mode || 'prefill'
+                    })
+                });
+                if (!response.ok) throw new Error('Could not save the choice');
+                this.setMessage = 'Gespeichert';
+                setTimeout(() => { this.setMessage = null; }, 1500);
+            } catch (error) {
+                this.setError = error.message;
+            }
+        },
+
+        useSet(set) {
+            if (!this.selectedProject) return;
+            this.selectedProject.decision_set = set.id;
+            if (!this.selectedProject.decision_mode) {
+                this.selectedProject.decision_mode = 'prefill';
+            }
+            this.saveSetChoice();
+        },
+
+        setStateText(state) {
+            const texts = {
+                running: 'läuft', completed: 'abgeschlossen',
+                failed: 'fehlgeschlagen', stopped: 'gestoppt',
+                interrupted: 'unterbrochen'
+            };
+            return texts[state] || (state || 'manuell');
+        },
+
+        setStateClass(state) {
+            const classes = {
+                running: 'status-running', completed: 'status-completed',
+                failed: 'status-error', stopped: 'status-stopped',
+                interrupted: 'status-interrupted'
+            };
+            return classes[state] || 'status-idle';
+        },
+
+        async toggleSet(set) {
+            if (this.openSetId === set.id) {
+                this.openSetId = null;
+                this.openSet = null;
+                return;
+            }
+            this.openSetId = set.id;
+            this.openSet = null;
+            this.setEdits = {};
+            this.setRemoved = [];
+            this.setError = null;
+            this.loadingSet = true;
+            try {
+                const response = await fetch(
+                    `/api/projects/${this.selectedProject.id}/decision-sets/${set.id}`);
+                if (!response.ok) throw new Error('Failed to load decision set');
+                this.openSet = await response.json();
+            } catch (error) {
+                this.setError = error.message;
+            } finally {
+                this.loadingSet = false;
+            }
+        },
+
+        // Rows of the opened set, without the ones marked for removal
+        get openSetRows() {
+            if (!this.openSet) return [];
+            return Object.entries(this.openSet.decisions || {})
+                .filter(([key]) => !this.setRemoved.includes(key))
+                .map(([key, entry]) => ({ key, ...entry }))
+                .sort((a, b) => (a.seq ?? 1e9) - (b.seq ?? 1e9)
+                                || a.key.localeCompare(b.key));
+        },
+
+        get setDirty() {
+            return Object.keys(this.setEdits).length > 0 || this.setRemoved.length > 0;
+        },
+
+        rowValue(row) {
+            return row.key in this.setEdits ? this.setEdits[row.key] : row.value;
+        },
+
+        editRow(row, value) {
+            if (value === row.value) {
+                delete this.setEdits[row.key];
+            } else {
+                this.setEdits[row.key] = value;
+            }
+        },
+
+        // Select options as {value, label}. Only for list decisions whose
+        // real values are known; otherwise the row stays read-only.
+        rowChoices(row) {
+            if (row.option_values && row.options) {
+                return row.option_values.map((value, i) => ({
+                    value, label: row.options[i] ?? String(value)
+                }));
+            }
+            // Older sets only stored the texts. If the stored answer is one
+            // of them, the text itself is the value (plain-string choices).
+            if (Array.isArray(row.options) && typeof row.value === 'string'
+                    && row.options.includes(row.value)) {
+                return row.options.map(text => ({ value: text, label: text }));
+            }
+            return null;
+        },
+
+        // Submitted without an answer (skipped), as opposed to still open
+        rowIsSkipped(row) {
+            return !row.pending && (row.value === null || row.value === undefined)
+                && !(row.key in this.setEdits);
+        },
+
+        rowIsOpen(row) {
+            return !!row.pending && !(row.key in this.setEdits);
+        },
+
+        rowEditable(row) {
+            if (row.type === 'ListDecision') return !!this.rowChoices(row);
+            return ['RealDecision', 'BoolDecision', 'StringDecision'].includes(row.type);
+        },
+
+        removeRow(row) {
+            this.setRemoved.push(row.key);
+            delete this.setEdits[row.key];
+        },
+
+        resetSetEdits() {
+            this.setEdits = {};
+            this.setRemoved = [];
+        },
+
+        async saveSetEdits() {
+            if (!this.openSet || !this.setDirty) return;
+            this.setSaving = true;
+            this.setError = null;
+            try {
+                const response = await fetch(
+                    `/api/projects/${this.selectedProject.id}/decision-sets/${this.openSet.id}`,
+                    {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            values: this.setEdits,
+                            remove: this.setRemoved
+                        })
+                    });
+                if (!response.ok) {
+                    const err = await response.json().catch(() => ({}));
+                    throw new Error(err.error || 'Could not save the set');
+                }
+                this.openSet = await response.json();
+                this.resetSetEdits();
+                await this.loadSets(this.selectedProject.id);
+                this.setMessage = 'Set gespeichert';
+                setTimeout(() => { this.setMessage = null; }, 1500);
+            } catch (error) {
+                this.setError = error.message;
+            } finally {
+                this.setSaving = false;
+            }
+        },
+
+        async renameSet(set) {
+            const name = prompt('Neuer Name für das Set:', set.name);
+            if (!name || !name.trim() || name === set.name) return;
+            try {
+                const response = await fetch(
+                    `/api/projects/${this.selectedProject.id}/decision-sets/${set.id}`,
+                    {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name })
+                    });
+                if (!response.ok) throw new Error('Could not rename the set');
+                await this.loadSets(this.selectedProject.id);
+                if (this.openSet && this.openSet.id === set.id) {
+                    this.openSet.name = name.trim();
+                }
+            } catch (error) {
+                this.setError = error.message;
+            }
+        },
+
+        async copySet(set) {
+            const name = prompt('Name der Kopie:', set.name + ' (Kopie)');
+            if (!name || !name.trim()) return;
+            try {
+                const response = await fetch(
+                    `/api/projects/${this.selectedProject.id}/decision-sets`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name, copy_from: set.id })
+                    });
+                if (!response.ok) throw new Error('Could not copy the set');
+                await this.loadSets(this.selectedProject.id);
+            } catch (error) {
+                this.setError = error.message;
+            }
+        },
+
+        async deleteSet(set) {
+            if (!confirm(`Set "${set.name}" löschen?`)) return;
+            try {
+                const response = await fetch(
+                    `/api/projects/${this.selectedProject.id}/decision-sets/${set.id}`,
+                    { method: 'DELETE' });
+                if (!response.ok) throw new Error('Could not delete the set');
+                if (this.openSetId === set.id) {
+                    this.openSetId = null;
+                    this.openSet = null;
+                }
+                if (this.selectedProject.decision_set === set.id) {
+                    this.selectedProject.decision_set = '';
+                    await this.saveSetChoice();
+                }
+                await this.loadSets(this.selectedProject.id);
+            } catch (error) {
+                this.setError = error.message;
+            }
         },
 
         async loadRuns(projectId) {
@@ -848,6 +1128,7 @@ document.addEventListener('alpine:init', () => {
                     this.answers = {};
                     this.pending = false;
                     this.error = null;
+                    Alpine.store('decisions').setCount(0);
                 }
             });
         },
@@ -925,8 +1206,12 @@ document.addEventListener('alpine:init', () => {
                     // Initialize answers with defaults
                     this.decisions.forEach(decision => {
                         if (!(decision.id in this.answers)) {
-                            // Set default value or appropriate empty value
-                            if (decision.default !== null && decision.default !== undefined) {
+                            // Set default value or appropriate empty value.
+                            // An answer from a stored decision set wins
+                            // over bim2sim's own default.
+                            if (decision.prefill !== null && decision.prefill !== undefined) {
+                                this.answers[decision.id] = decision.prefill;
+                            } else if (decision.default !== null && decision.default !== undefined) {
                                 this.answers[decision.id] = decision.default;
                             } else if (decision.type === 'DecisionBool' || decision.type === 'BoolDecision') {
                                 this.answers[decision.id] = false;
@@ -940,6 +1225,8 @@ document.addEventListener('alpine:init', () => {
 
                     console.log('Decisions loaded:', newDecisions.length);
                 }
+
+                Alpine.store('decisions').setCount(this.decisions.length);
 
             } catch (error) {
                 console.error('Error loading decisions:', error);
@@ -1015,6 +1302,7 @@ document.addEventListener('alpine:init', () => {
                 this.decisions = [];
                 this.answers = {};
                 this.pending = false;
+                Alpine.store('decisions').setCount(0);
 
                 // Reload to check for next bunch
                 setTimeout(() => this.loadDecisions(), 1000);

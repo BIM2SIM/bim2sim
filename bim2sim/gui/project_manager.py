@@ -312,6 +312,8 @@ class ProjectManager:
         # Set once the run folder exists; recorded so the run history can
         # point to where this run's files (e.g. the export) ended up.
         project_path = None
+        handler = None
+        decision_set_id = None
         try:
             from bim2sim.gui.api.logs import (
                 ensure_handler_registered, start_run
@@ -424,8 +426,19 @@ class ProjectManager:
             except Exception as e:
                 logger.warning(f"Could not re-register log handler: {e}")
 
+            # Optional stored decision set (prefill or auto-answer)
+            decision_set = self._load_decision_set(project_data)
+
             # Create WebGUI DecisionHandler with SocketIO
-            handler = WebGUIDecisionHandler(socketio=self.socketio)
+            handler = WebGUIDecisionHandler(
+                socketio=self.socketio,
+                decision_set=decision_set,
+                decision_mode=project_data.get('decision_mode') or 'prefill',
+                # Save the answers after every bunch, so progress is kept
+                # even if the run is stopped or never finishes
+                progress_callback=lambda entries: self._save_decision_progress(
+                    project_id, run_id, started_at, entries)
+            )
 
             # Execute project with handler
             logger.info("Starting project execution with WebGUIDecisionHandler")
@@ -456,12 +469,17 @@ class ProjectManager:
 
                 handler.shutdown(success=False)
 
+                decision_set_id = self._store_decision_set(
+                    project_id, run_id, started_at, project_path, handler,
+                    state='failed')
+
                 self._save_run_record(
                     project_id, run_id, 'error', started_at,
                     settings_snapshot=settings,
                     error=error_text,
                     finished_at=datetime.now().isoformat(),
-                    project_path=str(project_path)
+                    project_path=str(project_path),
+                    extra=self._run_extras(decision_set_id, handler)
                 )
             else:
                 logger.info(f"Project executed successfully: {project_id}")
@@ -478,11 +496,16 @@ class ProjectManager:
 
                 handler.shutdown(success=True)
 
+                decision_set_id = self._store_decision_set(
+                    project_id, run_id, started_at, project_path, handler,
+                    state='completed')
+
                 self._save_run_record(
                     project_id, run_id, 'completed', started_at,
                     settings_snapshot=settings,
                     finished_at=datetime.now().isoformat(),
-                    project_path=str(project_path)
+                    project_path=str(project_path),
+                    extra=self._run_extras(decision_set_id, handler)
                 )
 
         except Exception as e:
@@ -503,18 +526,25 @@ class ProjectManager:
             # Shutdown handler if exists
             try:
                 from bim2sim.kernel.decision.webgui_decisionhandler import WebGUIDecisionHandler
-                handler = WebGUIDecisionHandler.get_instance()
-                if handler:
-                    handler.shutdown(success=False)
+                active_handler = WebGUIDecisionHandler.get_instance()
+                if active_handler:
+                    active_handler.shutdown(success=False)
             except:
                 pass
+
+            # Keep whatever was answered before the failure (bim2sim writes
+            # decisions_backup.json on failure when it got that far)
+            decision_set_id = self._store_decision_set(
+                project_id, run_id, started_at, project_path, handler,
+                state='failed')
 
             self._save_run_record(
                 project_id, run_id, 'error', started_at,
                 settings_snapshot=effective_settings,
                 error=str(e),
                 finished_at=datetime.now().isoformat(),
-                project_path=str(project_path) if project_path else None
+                project_path=str(project_path) if project_path else None,
+                extra=self._run_extras(decision_set_id, handler)
             )
 
         finally:
@@ -530,6 +560,88 @@ class ProjectManager:
                 pass
 
             logger.info(f"Project thread finished: {project_id}")
+
+    def _load_decision_set(self, project_data: Dict[str, Any]
+                           ) -> Optional[Dict[str, Any]]:
+        """Load the decision set a project is configured to use.
+
+        Returns None (and logs why) if none is configured or it cannot be
+        read; the run then simply asks every decision as before.
+        """
+        set_id = project_data.get('decision_set')
+        if not set_id:
+            return None
+        try:
+            from bim2sim.gui import decision_sets
+            if set_id == 'latest':
+                set_id = decision_sets.latest_set_id(project_data['id'])
+                if not set_id:
+                    logger.info("No earlier decision set, running without")
+                    return None
+            data = decision_sets.get_set(project_data['id'], set_id)
+            if data is None:
+                logger.warning(
+                    f"Decision set '{set_id}' not found, running without")
+                return None
+            warning = decision_sets.version_warning(data)
+            if warning:
+                logger.warning(warning)
+            mode = project_data.get('decision_mode') or 'prefill'
+            logger.info(
+                f"Using decision set '{data.get('name')}' "
+                f"({len(data.get('decisions', {}))} answers, mode: {mode})")
+            return data
+        except Exception as e:
+            logger.warning(f"Could not load decision set '{set_id}': {e}")
+            return None
+
+    @staticmethod
+    def _run_extras(decision_set_id, handler) -> Dict[str, Any]:
+        """Extra run-record fields about decision sets."""
+        extras = {'decision_set_id': decision_set_id}
+        try:
+            summary = handler.decision_set_summary() if handler else None
+            if summary:
+                extras['used_decision_set'] = summary
+        except Exception:
+            pass
+        return extras
+
+    def _save_decision_progress(self, project_id: str, run_id: str,
+                                started_at: str, entries: Dict[str, Any]):
+        """Save the answers given so far in a run as its decision set."""
+        try:
+            from bim2sim.gui import decision_sets
+            decision_sets.upsert_run_progress(
+                project_id, run_id, started_at, entries)
+        except Exception as e:
+            logger.warning(f"Could not save decision progress: {e}")
+
+    def _store_decision_set(self, project_id: str, run_id: str,
+                            started_at: str, project_path, handler,
+                            state: str) -> Optional[str]:
+        """Complete the decision set of a finished run.
+
+        The answers were already saved during the run. Here bim2sim's own
+        decisions file (written by Project.finalize into the run folder,
+        which may be a temporary one) is merged in.
+
+        Never raises: a problem here must not turn a finished run into an
+        error.
+
+        Returns:
+            The id of the set, or None if the run produced no decisions.
+        """
+        try:
+            from bim2sim.gui import decision_sets
+            meta = getattr(handler, 'decision_meta', None) if handler else None
+            data = decision_sets.finalize_run_set(
+                project_id, run_id, started_at, project_path, state,
+                meta=meta)
+            return data['id'] if data else None
+        except Exception as e:
+            logger.warning(f"Could not store decision set of run {run_id}: {e}")
+            return None
 
     @staticmethod
     def _find_setting(sim_settings, key):
@@ -715,7 +827,7 @@ class ProjectManager:
     def _save_run_record(self, project_id: str, run_id: str, status: str,
                           started_at: str, settings_snapshot: dict,
                           error: str = None, finished_at: str = None,
-                          project_path: str = None):
+                          project_path: str = None, extra: dict = None):
         """Persist a project run to disk (create or update).
 
         Called multiple times per run: once immediately when execution
@@ -733,6 +845,8 @@ class ProjectManager:
             error: Error message, if status is 'error'
             finished_at: ISO timestamp of completion, or None if still running
             project_path: Folder the run was executed in (holds the export)
+            extra: Additional fields stored in the record, e.g.
+                'decision_set_id' (set created from this run's decisions)
         """
         try:
             from bim2sim.gui.api.logs import get_run_logs
@@ -753,6 +867,8 @@ class ProjectManager:
             'log_count': len(logs),
             'logs': logs,
         }
+        if extra:
+            record.update({k: v for k, v in extra.items() if v is not None})
 
         run_dir = self.runs_dir / project_id
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -785,13 +901,27 @@ class ProjectManager:
             )
             return
 
+        # A stopped run keeps the progress saved so far; link and mark it
+        set_extra = {}
+        try:
+            from bim2sim.gui import decision_sets
+            set_id = decision_sets.run_set_id(
+                existing.get('started_at', ''), run_id)
+            if decision_sets.set_state(project_id, set_id, status):
+                set_extra['decision_set_id'] = set_id
+        except Exception as e:
+            logger.warning(f"Could not update decision set of run {run_id}: {e}")
+
         self._save_run_record(
             project_id, run_id, status,
             started_at=existing.get('started_at'),
             settings_snapshot=existing.get('settings_snapshot', {}),
             error=error,
             finished_at=datetime.now().isoformat(),
-            project_path=existing.get('project_path')
+            project_path=existing.get('project_path'),
+            extra={**{k: existing[k] for k in
+                      ('decision_set_id', 'used_decision_set')
+                      if k in existing}, **set_extra}
         )
 
     def _reconcile_interrupted_runs(self):
@@ -816,6 +946,16 @@ class ProjectManager:
                     continue
 
                 data['status'] = 'interrupted'
+                try:
+                    from bim2sim.gui import decision_sets
+                    set_id = decision_sets.run_set_id(
+                        data.get('started_at', ''), data.get('run_id', ''))
+                    if decision_sets.set_state(
+                            data.get('project_id', run_file.parent.name),
+                            set_id, 'interrupted'):
+                        data['decision_set_id'] = set_id
+                except Exception:
+                    pass
                 data['error'] = data.get('error') or (
                     'Server was stopped or restarted while this run was '
                     'in progress; final outcome unknown.'

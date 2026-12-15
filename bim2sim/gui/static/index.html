@@ -51,7 +51,9 @@
                     Projects
                 </button>
                 <button @click="currentView = 'decisions'" :class="{ 'active': currentView === 'decisions' }">
-                    Decisions
+                    <span>Decisions</span>
+                    <span class="nav-badge" x-show="$store.decisions.count > 0"
+                          x-text="$store.decisions.count"></span>
                 </button>
                 <button @click="currentView = 'log'" :class="{ 'active': currentView === 'log' }">
                     Log
@@ -69,6 +71,19 @@
 
             <!-- Content Area -->
             <div class="content">
+                <!-- Pending decisions are visible on every tab -->
+                <div class="decision-banner"
+                     x-show="$store.decisions.count > 0 && currentView !== 'decisions'">
+                    <span>
+                        <strong x-text="$store.decisions.count"></strong>
+                        <span x-text="$store.decisions.count === 1 ? 'decision is' : 'decisions are'"></span>
+                        waiting for your answer.
+                    </span>
+                    <button class="btn btn-primary" @click="currentView = 'decisions'">
+                        Answer now
+                    </button>
+                </div>
+
                 <!-- Projects View -->
                 <div x-show="currentView === 'projects'" x-data="projectManager" class="view">
                     <div class="decisions-header">
@@ -652,6 +667,188 @@
                                 </div>
                             </div>
 
+                            <template x-if="selectedProject">
+                            <!-- Decision Sets -->
+                            <div class="decision-sets">
+                                <div class="decisions-header" style="margin-bottom: 1rem;">
+                                    <h3 style="margin: 0;">Decision-Sets</h3>
+                                    <button class="btn btn-secondary"
+                                            @click="loadSets(selectedProject.id)">
+                                        Refresh
+                                    </button>
+                                </div>
+
+                                <!-- Which set the next run uses -->
+                                <div class="set-choice">
+                                    <label>
+                                        <span class="set-choice-label">Für den nächsten Lauf</span>
+                                        <select class="select-input"
+                                                x-model="selectedProject.decision_set"
+                                                @change="saveSetChoice()">
+                                            <option value="">Kein Set (alles selbst beantworten)</option>
+                                            <option value="latest">Neuestes Set</option>
+                                            <template x-for="set in decisionSets" :key="set.id">
+                                                <option :value="set.id"
+                                                        :selected="selectedProject.decision_set === set.id"
+                                                        x-text="set.name + ' (' + set.count + ')'"></option>
+                                            </template>
+                                        </select>
+                                    </label>
+                                    <label x-show="selectedProject.decision_set">
+                                        <span class="set-choice-label">Modus</span>
+                                        <select class="select-input"
+                                                x-model="selectedProject.decision_mode"
+                                                @change="saveSetChoice()">
+                                            <option value="prefill">Vorbelegen (ich bestätige)</option>
+                                            <option value="auto">Automatisch (nur Unbekanntes fragen)</option>
+                                        </select>
+                                    </label>
+                                    <span class="set-message" x-show="setMessage" x-text="setMessage"></span>
+                                </div>
+
+                                <div x-show="setError" class="error">
+                                    <span x-text="setError"></span>
+                                </div>
+
+                                <div x-show="loadingSets" class="loading">Loading decision sets...</div>
+
+                                <div x-show="!loadingSets && decisionSets.length === 0" class="placeholder">
+                                    Noch keine Sets. Sie entstehen automatisch, sobald in einem Lauf
+                                    Decisions beantwortet wurden.
+                                </div>
+
+                                <div x-show="decisionSets.length > 0" class="set-list">
+                                    <template x-for="set in decisionSets" :key="set.id">
+                                        <div class="set-item">
+                                            <div class="set-item-header" @click="toggleSet(set)">
+                                                <span class="status-badge" :class="setStateClass(set.source?.state)">
+                                                    <span x-text="setStateText(set.source?.state)"></span>
+                                                </span>
+                                                <span class="set-name" x-text="set.name"></span>
+                                                <span class="set-count"
+                                                      x-text="set.count + ' Antworten' + (set.pending ? ', ' + set.pending + ' offen' : '')"></span>
+                                                <span class="set-used" x-show="selectedProject.decision_set === set.id">
+                                                    in Verwendung
+                                                </span>
+                                                <span class="run-time" x-text="formatRunTime(set.updated_at)"></span>
+                                                <span class="run-toggle-icon"
+                                                      x-text="openSetId === set.id ? '▾' : '▸'"></span>
+                                            </div>
+
+                                            <div x-show="openSetId === set.id" class="set-item-detail">
+                                                <div class="set-actions">
+                                                    <button class="btn btn-primary" @click="useSet(set)">
+                                                        Für nächsten Lauf verwenden
+                                                    </button>
+                                                    <button class="btn btn-secondary" @click="renameSet(set)">Umbenennen</button>
+                                                    <button class="btn btn-secondary" @click="copySet(set)">Kopieren</button>
+                                                    <button class="btn btn-secondary" @click="deleteSet(set)">Löschen</button>
+                                                </div>
+
+                                                <div x-show="loadingSet" class="loading">Loading...</div>
+
+                                                <template x-if="openSet && openSetId === set.id">
+                                                    <div>
+                                                        <div x-show="openSet.warning" class="set-warning"
+                                                             x-text="openSet.warning"></div>
+
+                                                        <div class="set-meta">
+                                                            bim2sim <span x-text="openSet.bim2sim_version || '?'"></span>
+                                                            <span x-show="openSet.source?.run_id">
+                                                                &middot; Lauf <span x-text="openSet.source?.run_id"></span>
+                                                            </span>
+                                                        </div>
+
+                                                        <table class="set-table">
+                                                            <thead>
+                                                                <tr>
+                                                                    <th>Frage</th>
+                                                                    <th>Antwort</th>
+                                                                    <th>Herkunft</th>
+                                                                    <th></th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                <template x-for="row in openSetRows" :key="row.key">
+                                                                    <tr :class="{ 'set-row-edited': row.key in setEdits, 'set-row-open': rowIsOpen(row) }">
+                                                                        <td class="set-question">
+                                                                            <div>
+                                                                                <span x-text="row.question || row.key"></span>
+                                                                                <span class="set-open-badge" x-show="rowIsOpen(row)">offen</span>
+                                                                                <span class="set-open-badge set-skipped-badge" x-show="rowIsSkipped(row)">übersprungen</span>
+                                                                            </div>
+                                                                            <div class="set-key" x-text="row.key"></div>
+                                                                        </td>
+                                                                        <td class="set-answer">
+                                                                            <!-- List -->
+                                                                            <template x-if="row.type === 'ListDecision' && rowChoices(row)">
+                                                                                <select class="select-input"
+                                                                                        @change="if ($event.target.value !== '') editRow(row, rowChoices(row)[Number($event.target.value)].value)">
+                                                                                    <option value="" :selected="rowValue(row) === null || rowValue(row) === undefined">-- offen --</option>
+                                                                                    <template x-for="(choice, ci) in rowChoices(row)" :key="ci">
+                                                                                        <option :value="ci"
+                                                                                                :selected="choice.value === rowValue(row)"
+                                                                                                x-text="choice.label"></option>
+                                                                                    </template>
+                                                                                </select>
+                                                                            </template>
+                                                                            <!-- Real -->
+                                                                            <template x-if="row.type === 'RealDecision'">
+                                                                                <span class="set-real">
+                                                                                    <input type="number" step="any" class="number-input"
+                                                                                           :value="rowValue(row)"
+                                                                                           @input="editRow(row, $event.target.value === '' ? null : Number($event.target.value))">
+                                                                                    <span class="set-unit" x-text="row.unit || ''"></span>
+                                                                                </span>
+                                                                            </template>
+                                                                            <!-- Bool -->
+                                                                            <template x-if="row.type === 'BoolDecision'">
+                                                                                <input type="checkbox"
+                                                                                       :checked="rowValue(row) === true"
+                                                                                       @change="editRow(row, $event.target.checked)">
+                                                                            </template>
+                                                                            <!-- String -->
+                                                                            <template x-if="row.type === 'StringDecision'">
+                                                                                <input type="text" class="text-input"
+                                                                                       :value="rowValue(row)"
+                                                                                       @input="editRow(row, $event.target.value)">
+                                                                            </template>
+                                                                            <!-- Read only (GUIDs, unknown types, lists without known choices) -->
+                                                                            <template x-if="!rowEditable(row)">
+                                                                                <code class="set-readonly"
+                                                                                      x-text="JSON.stringify(row.value)"></code>
+                                                                            </template>
+                                                                        </td>
+                                                                        <td>
+                                                                            <span class="set-origin" :class="'origin-' + (row.origin || 'run')"
+                                                                                  x-text="row.origin === 'manual' ? 'manuell' : (row.origin === 'auto' ? 'automatisch' : 'Lauf')"></span>
+                                                                        </td>
+                                                                        <td>
+                                                                            <button class="btn-link" title="Aus dem Set entfernen"
+                                                                                    @click="removeRow(row)">Entfernen</button>
+                                                                        </td>
+                                                                    </tr>
+                                                                </template>
+                                                            </tbody>
+                                                        </table>
+
+                                                        <div class="set-save-bar" x-show="setDirty">
+                                                            <span x-text="Object.keys(setEdits).length + ' geändert, ' + setRemoved.length + ' entfernt'"></span>
+                                                            <button class="btn btn-secondary" @click="resetSetEdits()">Verwerfen</button>
+                                                            <button class="btn btn-primary" :disabled="setSaving"
+                                                                    @click="saveSetEdits()">
+                                                                <span x-text="setSaving ? 'Speichern...' : 'Speichern'"></span>
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </div>
+                            </template>
+
                             <!-- Run History -->
                             <div class="run-history">
                                 <div class="decisions-header" style="margin-bottom: 1rem;">
@@ -808,6 +1005,11 @@
                                 <div class="decision-header">
                                     <h3 x-text="decision.question"></h3>
                                     <span class="decision-type" x-text="decision.type"></span>
+                                </div>
+
+                                <div x-show="decision.prefill !== undefined && decision.prefill !== null"
+                                     class="decision-prefill-note">
+                                    Vorbelegt aus Decision-Set: <span x-text="decision.prefill_source"></span>
                                 </div>
 
                                 <div x-show="decision.body" class="decision-body" x-text="decision.body"></div>
