@@ -16,6 +16,7 @@ try:
     from bim2sim.gui.api import global_settings  # Machine-specific settings
     from bim2sim.gui.api import blender_launcher  # Start Blender from the GUI
     from bim2sim.gui.api import decision_sets  # Saved decision sets
+    from bim2sim.gui.api import fs_browser  # Folder/file picker
 except ImportError as e:
     import logging
     logging.error(f"Failed to import API routes: {e}")

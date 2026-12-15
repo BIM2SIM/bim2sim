@@ -344,25 +344,24 @@ class ProjectManager:
             from bim2sim.kernel.decision.webgui_decisionhandler import WebGUIDecisionHandler
             import tempfile
 
-            # Create the run folder. With a configured working directory,
-            # every run gets its own readable, sortable folder there:
-            #   <workspace>/<project_id>/<YYYYMMDD_HHMMSS>_<run_id>
-            # Without one (or if it can't be created), fall back to a
-            # temporary folder as before.
+            # Create the run folder. Every run gets its own readable,
+            # sortable folder:
+            #   <project folder>/<YYYYMMDD_HHMMSS>_<run_id>
+            # where the project folder is the one chosen for this project,
+            # else <working directory>/<project_id>. Without either (or if
+            # it can't be created), fall back to a temporary folder.
             project_path = None
             try:
-                from bim2sim.gui.api.global_settings import get_workspace_dir
-                workspace = get_workspace_dir()
-                if workspace:
+                base_dir, _source = self._project_base_folder(project_data)
+                if base_dir:
                     run_folder = (
-                        workspace / project_id /
-                        f"{datetime.now():%Y%m%d_%H%M%S}_{run_id}"
+                        base_dir / f"{datetime.now():%Y%m%d_%H%M%S}_{run_id}"
                     )
                     run_folder.mkdir(parents=True, exist_ok=True)
                     project_path = run_folder
             except Exception as e:
                 logger.warning(
-                    f"Could not use the configured working directory, "
+                    f"Could not use the project folder, "
                     f"falling back to a temporary folder: {e}"
                 )
 
@@ -642,6 +641,39 @@ class ProjectManager:
         except Exception as e:
             logger.warning(f"Could not store decision set of run {run_id}: {e}")
             return None
+
+    @staticmethod
+    def _project_base_folder(project_data: Dict[str, Any]):
+        """Folder that holds the run folders of a project.
+
+        Returns (Path or None, source) with source 'project' (chosen for
+        this project), 'workspace' (<working directory>/<project id>) or
+        'temp' (nothing configured, a temporary folder is used per run).
+        """
+        custom = project_data.get('project_dir')
+        if custom and str(custom).strip():
+            return Path(str(custom).strip()).expanduser(), 'project'
+        try:
+            from bim2sim.gui.api.global_settings import get_workspace_dir
+            workspace = get_workspace_dir()
+            if workspace:
+                return workspace / project_data['id'], 'workspace'
+        except Exception:
+            pass
+        return None, 'temp'
+
+    def get_folder_info(self, project_id: str) -> Optional[Dict[str, Any]]:
+        """Where the runs of a project are stored (for the frontend)."""
+        project = self.get_project(project_id)
+        if not project:
+            return None
+        base, source = self._project_base_folder(project)
+        return {
+            'configured': project.get('project_dir') or None,
+            'effective': str(base) if base else None,
+            'source': source,
+            'exists': bool(base and base.is_dir()),
+        }
 
     @staticmethod
     def _find_setting(sim_settings, key):

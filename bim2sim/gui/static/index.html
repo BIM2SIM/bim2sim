@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="de">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -9,154 +9,221 @@
     <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
 </head>
 <body>
-    <div x-data="app" x-cloak>
-        <!-- Header -->
-        <header>
-            <div class="header-content">
-                <h1>bim2sim GUI</h1>
-                <div class="header-status">
-                    <span class="status-indicator" :class="{ 'connected': serverConnected }">
-                        <span class="dot"></span>
-                        <span x-text="serverConnected ? 'bim2sim Connected' : 'Connecting...'"></span>
-                    </span>
-                    <span class="status-indicator"
-                          :class="{ 'connected': $store.blender.state === 'connected',
-                                    'pending': $store.blender.state === 'starting' || $store.blender.state === 'unconnected' }"
-                          :title="$store.blender.state === 'unconnected'
-                                  ? 'Blender is running but not connected. Click Connect in the bim2sim panel in Blender.'
-                                  : ''">
-                        <span class="dot"></span>
-                        <span x-text="$store.blender.label"></span>
-                    </span>
-                    <button class="btn btn-secondary header-btn"
-                            x-show="$store.blender.state === 'offline'"
-                            @click="$store.blender.start()"
-                            :disabled="$store.blender.launching"
-                            :title="$store.blender.selectedProject
-                                    ? 'Starts Blender and loads the IFC of the selected project: ' + $store.blender.selectedProject.name
-                                    : 'Starts Blender'">
-                        <span x-text="$store.blender.launching ? 'Starting...' : 'Start Blender'"></span>
-                    </button>
-                    <span class="blender-launch-error" x-show="$store.blender.error"
-                          x-text="$store.blender.error"></span>
+<div x-data="app" x-cloak class="app-shell">
+
+    <!-- ===== Top bar ===== -->
+    <header class="topbar">
+        <span class="brand">bim2sim</span>
+        <nav class="topnav">
+            <button @click="currentView = 'projects'" :class="{ 'active': currentView === 'projects' }">Projekte</button>
+            <button @click="currentView = 'settings'" :class="{ 'active': currentView === 'settings' }">Einstellungen</button>
+            <button x-show="$store.ui.debug" @click="currentView = 'log'" :class="{ 'active': currentView === 'log' }">Log</button>
+            <button x-show="$store.ui.debug" @click="currentView = 'server'" :class="{ 'active': currentView === 'server' }">Server</button>
+            <button @click="currentView = 'about'" :class="{ 'active': currentView === 'about' }">Info</button>
+        </nav>
+
+        <div class="topbar-right">
+            <button class="chip chip-alert" x-show="$store.decisions.count > 0"
+                    @click="gotoDecisions()" title="Zu den offenen Decisions">
+                <strong x-text="$store.decisions.count"></strong>
+                <span x-text="$store.decisions.count === 1 ? 'offene Decision' : 'offene Decisions'"></span>
+            </button>
+
+            <span class="chip" :title="serverConnected ? 'bim2sim-Server verbunden' : 'Verbindung zum Server wird aufgebaut'">
+                <span class="dot" :class="{ 'on': serverConnected }"></span>
+                <span x-text="serverConnected ? 'Server' : 'Verbinde...'"></span>
+            </span>
+
+            <span class="chip"
+                  :title="$store.blender.state === 'unconnected'
+                          ? 'Blender läuft, ist aber nicht verbunden. Im bim2sim-Panel in Blender auf Connect klicken.'
+                          : ''">
+                <span class="dot" :class="{ 'on': $store.blender.state === 'connected',
+                                            'warn': $store.blender.state === 'starting' || $store.blender.state === 'unconnected' }"></span>
+                <span x-text="$store.blender.label"></span>
+            </span>
+            <button class="btn btn-sm" x-show="$store.blender.state === 'offline'"
+                    @click="$store.blender.start()" :disabled="$store.blender.launching"
+                    :title="$store.blender.selectedProject
+                            ? 'Startet Blender und lädt die IFC von ' + $store.blender.selectedProject.name
+                            : 'Startet Blender'">
+                <span x-text="$store.blender.launching ? 'Starte...' : 'Blender starten'"></span>
+            </button>
+            <span class="inline-error" x-show="$store.blender.error" x-text="$store.blender.error"></span>
+        </div>
+    </header>
+
+    <main class="content">
+
+        <!-- ===================== PROJEKTE ===================== -->
+        <div x-show="currentView === 'projects'" x-data="projectManager" class="workbench">
+
+            <!-- ---- Left: project list ---- -->
+            <aside class="sidebar">
+                <div class="sidebar-head">
+                    <span>Projekte</span>
+                    <button class="btn btn-sm btn-primary" @click="openCreateForm()" title="Neues Projekt">+ Neu</button>
                 </div>
-            </div>
-        </header>
+                <div x-show="loading" class="muted pad">Lade...</div>
+                <div x-show="!loading && projects.length === 0" class="muted pad">
+                    Noch keine Projekte. Mit "+ Neu" anlegen.
+                </div>
+                <template x-for="project in sortedProjects" :key="project.id">
+                    <div class="plist-item"
+                         :class="{ 'selected': selectedProject?.id === project.id }"
+                         @click="selectProject(project)">
+                        <span class="dot" :class="statusClass(project)"></span>
+                        <div class="plist-text">
+                            <div class="plist-name" x-text="project.name"></div>
+                            <div class="plist-sub">
+                                <span x-text="project.backend + (project.domain ? ' · ' + project.domain : '')"></span>
+                            </div>
+                        </div>
+                        <span class="plist-status" :class="statusClass(project)" x-text="statusLabel(project)"></span>
+                    </div>
+                </template>
+            </aside>
 
-        <!-- Main Content -->
-        <main>
-            <!-- Navigation -->
-            <nav class="main-nav">
-                <button @click="currentView = 'projects'" :class="{ 'active': currentView === 'projects' }">
-                    Projects
-                </button>
-                <button @click="currentView = 'decisions'" :class="{ 'active': currentView === 'decisions' }">
-                    <span>Decisions</span>
-                    <span class="nav-badge" x-show="$store.decisions.count > 0"
-                          x-text="$store.decisions.count"></span>
-                </button>
-                <button @click="currentView = 'log'" :class="{ 'active': currentView === 'log' }">
-                    Log
-                </button>
-                <button @click="currentView = 'settings'" :class="{ 'active': currentView === 'settings' }">
-                    Settings
-                </button>
-                <button @click="currentView = 'server'" :class="{ 'active': currentView === 'server' }">
-                    Server
-                </button>
-                <button @click="currentView = 'about'" :class="{ 'active': currentView === 'about' }">
-                    About
-                </button>
-            </nav>
+            <!-- ---- Right: workspace ---- -->
+            <section class="workspace">
 
-            <!-- Content Area -->
-            <div class="content">
-                <!-- Pending decisions are visible on every tab -->
-                <div class="decision-banner"
-                     x-show="$store.decisions.count > 0 && currentView !== 'decisions'">
-                    <span>
-                        <strong x-text="$store.decisions.count"></strong>
-                        <span x-text="$store.decisions.count === 1 ? 'decision is' : 'decisions are'"></span>
-                        waiting for your answer.
-                    </span>
-                    <button class="btn btn-primary" @click="currentView = 'decisions'">
-                        Answer now
-                    </button>
+                <div x-show="error" class="error compact"><span x-text="error"></span></div>
+
+                <div x-show="!selectedProject && !showCreateForm && !loading" class="muted pad">
+                    Projekt links auswählen oder ein neues anlegen.
                 </div>
 
-                <!-- Projects View -->
-                <div x-show="currentView === 'projects'" x-data="projectManager" class="view">
-                    <div class="decisions-header">
-                        <h2>Project Management</h2>
-                        <button class="btn btn-primary" @click="openCreateForm()"
-                                x-show="!showCreateForm">
-                            + New Project
+                <!-- Project header (also while editing) -->
+                <div x-show="selectedProject && (!showCreateForm || editingProjectId)" class="ws-head">
+                    <div class="ws-title">
+                        <h2 x-text="selectedProject?.name"></h2>
+                        <span class="status-pill" :class="statusClass(selectedProject)"
+                              x-text="statusLabel(selectedProject)"></span>
+                        <span class="muted small" x-show="selectedProject?.description"
+                              x-text="selectedProject?.description"></span>
+                    </div>
+                    <div class="ws-actions">
+                        <button class="btn btn-sm btn-primary"
+                                x-show="selectedProject?.status !== 'running'"
+                                @click="executeProject(selectedProject.id)">Starten</button>
+                        <button class="btn btn-sm btn-danger"
+                                x-show="selectedProject?.status === 'running'"
+                                @click="stopProject(selectedProject.id)">Stoppen</button>
+                        <button class="btn btn-sm"
+                                @click="$store.blender.openProject(selectedProject)"
+                                :disabled="selectedProject && $store.blender.projectDisabled(selectedProject)"
+                                :title="$store.blender.connected
+                                        ? 'Lädt diese IFC in Blender (ersetzt die dort geladene IFC)'
+                                        : 'Startet Blender und lädt diese IFC, sobald es verbunden ist'">
+                            <span x-text="selectedProject ? $store.blender.projectLabel(selectedProject) : ''"></span>
                         </button>
+                        <button class="btn btn-sm" x-show="selectedProject?.status !== 'running'"
+                                @click="deleteProject(selectedProject.id)">Löschen</button>
                     </div>
+                </div>
 
-                    <div x-show="error" class="error" style="margin-bottom: 1rem;">
-                        <span x-text="error"></span>
+                <!-- Paths -->
+                <div x-show="selectedProject && (!showCreateForm || editingProjectId)" class="path-rows">
+                    <div class="path-row">
+                        <span class="path-label">IFC</span>
+                        <code class="path-value" :title="selectedProject?.ifc_path" x-text="selectedProject?.ifc_path"></code>
+                        <button class="icon-btn" @click="copyValue('ifc', selectedProject?.ifc_path)"
+                                x-text="copiedKey === 'ifc' ? 'kopiert' : 'kopieren'"></button>
                     </div>
+                    <div class="path-row">
+                        <span class="path-label">Ordner</span>
+                        <code class="path-value" :title="folderText()" x-text="folderText() || '...'"></code>
+                        <span class="tag" x-show="folderInfo"
+                              x-text="{ project: 'Projektordner', workspace: 'Arbeitsverzeichnis', temp: 'temporär' }[folderInfo?.source] || ''"></span>
+                        <span class="tag tag-warn" x-show="folderInfo && folderInfo.effective && !folderInfo.exists">noch nicht angelegt</span>
+                        <button class="icon-btn" @click="copyValue('dir', folderInfo?.effective)"
+                                :disabled="!folderInfo?.effective"
+                                x-text="copiedKey === 'dir' ? 'kopiert' : 'kopieren'"></button>
+                        <button class="icon-btn" @click="openProjectFolder()"
+                                :disabled="!folderInfo?.effective || !folderInfo?.exists">öffnen</button>
+                        <button class="icon-btn" @click="changeProjectDir()"
+                                :disabled="selectedProject?.status === 'running'">ändern...</button>
+                        <button class="icon-btn" x-show="folderInfo?.configured"
+                                :disabled="selectedProject?.status === 'running'"
+                                @click="resetProjectDir()" title="Zurück zum Standard (Arbeitsverzeichnis)">zurücksetzen</button>
+                    </div>
+                    <div class="path-row" x-show="$store.ui.debug">
+                        <span class="path-label">ID</span>
+                        <code class="path-value" x-text="selectedProject?.id"></code>
+                    </div>
+                </div>
 
-                    <!-- === CREATE FORM === -->
-                    <div x-show="showCreateForm" class="create-form">
-                        <h3 x-text="editingProjectId ? 'Edit Project' : 'Create New Project'"></h3>
+                <!-- Tabs -->
+                <div x-show="selectedProject && (!showCreateForm || editingProjectId)" class="tabs">
+                    <button :class="{ 'active': activeTab === 'run' }" @click="goTab('run')">Lauf</button>
+                    <button :class="{ 'active': activeTab === 'setup' }" @click="goTab('setup')">Einrichtung</button>
+                    <button :class="{ 'active': activeTab === 'sets' }" @click="goTab('sets')">
+                        Decision-Sets <span class="count" x-text="decisionSets.length"></span>
+                    </button>
+                    <button :class="{ 'active': activeTab === 'history' }" @click="goTab('history')">
+                        Verlauf <span class="count" x-text="projectRuns.length"></span>
+                    </button>
+                </div>
 
-                        <!-- Basic Info -->
-                        <div class="form-section">
-                            <h4>Basic Information</h4>
-                            <div class="form-grid">
-                                <div class="form-group">
-                                    <label class="form-label">Project Name *</label>
-                                    <input type="text" class="text-input"
-                                           x-model="newProject.name"
-                                           placeholder="My Simulation Project">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">Description</label>
-                                    <input type="text" class="text-input"
-                                           x-model="newProject.description"
-                                           placeholder="Optional description">
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">Backend *</label>
-                                    <select class="select-input"
-                                            x-model="newProject.backend"
-                                            @change="onBackendChanged()">
-                                        <option value="">-- Select Backend --</option>
-                                        <template x-for="b in backends" :key="b.name">
-                                            <option :value="b.name"
-                                                    :disabled="!b.available"
-                                                    x-text="b.label + (b.available ? '' : ' (not installed)')">
-                                            </option>
-                                        </template>
-                                    </select>
-                                </div>
-                                <div class="form-group">
-                                    <label class="form-label">Domain</label>
-                                    <input type="text" class="text-input"
-                                           x-model="newProject.domain" readonly
-                                           style="background: var(--bg);">
-                                </div>
+                <!-- ================= Form: new project / Einrichtung ================= -->
+                <div x-show="showCreateForm" class="create-form">
+                    <h3 x-show="!editingProjectId">Neues Projekt</h3>
+
+                    <div class="form-section">
+                        <div class="form-grid">
+                            <div class="form-group">
+                                <label class="form-label">Name *</label>
+                                <input type="text" class="text-input" x-model="newProject.name" placeholder="Mein Simulationsprojekt">
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">Beschreibung</label>
+                                <input type="text" class="text-input" x-model="newProject.description" placeholder="optional">
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">Backend *</label>
+                                <select class="select-input" x-model="newProject.backend" @change="onBackendChanged()">
+                                    <option value="">-- Backend wählen --</option>
+                                    <template x-for="b in backends" :key="b.name">
+                                        <option :value="b.name" :disabled="!b.available"
+                                                x-text="b.label + (b.available ? '' : ' (nicht installiert)')"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label">Domain</label>
+                                <input type="text" class="text-input" x-model="newProject.domain" readonly>
                             </div>
                         </div>
+                    </div>
 
-                        <!-- File Paths -->
-                        <div class="form-section">
-                            <h4>File Paths</h4>
-                            <div class="form-group">
-                                <label class="form-label">IFC File Path *</label>
-                                <input type="text" class="text-input"
-                                       x-model="newProject.ifc_path"
-                                       placeholder="C:\path\to\model.ifc">
-                            </div>
-                            <div class="form-group">
-                                <label class="form-label">Weather File Path</label>
-                                <input type="text" class="text-input"
-                                       x-model="newProject.settings.weather_file_path"
-                                       placeholder="C:\path\to\weather.epw or .mos">
+                    <div class="form-section">
+                        <h4>Dateien und Ordner</h4>
+                        <div class="form-group">
+                            <label class="form-label">IFC-Datei *</label>
+                            <div class="input-row">
+                                <input type="text" class="text-input" x-model="newProject.ifc_path"
+                                       placeholder="C:\pfad\zum\modell.ifc">
+                                <button class="btn btn-sm" type="button" @click="pickIfc()">Durchsuchen...</button>
                             </div>
                         </div>
+                        <div class="form-group">
+                            <label class="form-label">Projektordner</label>
+                            <div class="input-row">
+                                <input type="text" class="text-input" x-model="newProject.project_dir"
+                                       placeholder="leer = Unterordner im Arbeitsverzeichnis">
+                                <button class="btn btn-sm" type="button" @click="pickProjectDir()">Durchsuchen...</button>
+                            </div>
+                            <div class="setting-desc">Hier landen Läufe, Ergebnisse und Logs. Jeder Lauf bekommt einen eigenen Unterordner.</div>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label">Wetterdatei</label>
+                            <div class="input-row">
+                                <input type="text" class="text-input" x-model="newProject.settings.weather_file_path"
+                                       placeholder="C:\pfad\zum\wetter.epw oder .mos">
+                                <button class="btn btn-sm" type="button" @click="pickWeather()">Durchsuchen...</button>
+                            </div>
+                        </div>
+                    </div>
 
                         <!-- Dynamic Settings -->
                         <div x-show="settingsLoading" class="loading">
@@ -567,106 +634,198 @@
                             </div>
                         </template>
 
-                        <!-- Form Actions -->
-                        <div class="form-actions">
-                            <button class="btn btn-secondary" @click="cancelCreate()">Cancel</button>
-                            <button class="btn btn-primary" @click="createProject()"
-                                    :disabled="!newProject.name || !newProject.backend || !newProject.ifc_path"
-                                    x-text="editingProjectId ? 'Save Changes' : 'Create Project'">
-                            </button>
-                        </div>
+                    <div class="form-actions">
+                        <button class="btn" @click="cancelCreate()">Abbrechen</button>
+                        <button class="btn btn-primary" @click="createProject()"
+                                :disabled="!newProject.name || !newProject.backend || !newProject.ifc_path"
+                                x-text="editingProjectId ? 'Änderungen speichern' : 'Projekt anlegen'"></button>
+                    </div>
+                </div>
+
+                <!-- ================= Tab: Lauf ================= -->
+                <div x-show="selectedProject && !showCreateForm && activeTab === 'run'" class="run-tab">
+
+                    <div class="run-strip">
+                        <span class="status-pill" :class="statusClass(selectedProject)" x-text="statusLabel(selectedProject)"></span>
+                        <template x-if="currentRun">
+                            <span class="run-strip-info">
+                                <span x-text="'Lauf ' + formatRunTime(currentRun.started_at)"></span>
+                                <span x-show="runElapsed(currentRun)" x-text="'· ' + runElapsed(currentRun)"></span>
+                                <span x-show="currentRun.decision_set_id && currentRun.used_decision_set"
+                                      class="tag" x-text="'Set: ' + currentRun.used_decision_set"></span>
+                            </span>
+                        </template>
+                        <span class="muted small" x-show="!currentRun">Noch kein Lauf. Mit "Starten" beginnen.</span>
+                        <span class="strip-spacer"></span>
+                        <button class="icon-btn" x-show="currentRun" @click="goTab('history'); toggleRunDetail(currentRun)">Details</button>
                     </div>
 
-                    <!-- === PROJECT LIST === -->
-                    <div x-show="!showCreateForm">
-                        <div x-show="loading" class="loading">
-                            Loading projects...
-                        </div>
-
-                        <div x-show="!loading && projects.length === 0" class="placeholder">
-                            No projects yet. Click "New Project" to get started.
-                        </div>
-
-                        <div x-show="!loading && projects.length > 0" class="project-grid">
-                            <template x-for="project in projects" :key="project.id">
-                                <div class="project-card"
-                                     :class="{ 'selected': selectedProject?.id === project.id }"
-                                     @click="selectProject(project)">
-                                    <div class="project-header">
-                                        <h3 x-text="project.name"></h3>
-                                        <span class="status-badge" :class="'status-' + project.status">
-                                            <span x-text="getStatusText(project.status)"></span>
-                                        </span>
+                    <div class="run-grid">
+                        <!-- ---- Decisions ---- -->
+                        <div class="panel" x-data="decisionManager">
+                            <div class="panel-head">
+                                <span class="panel-title">Decisions</span>
+                                <template x-if="decisions.length > 0">
+                                    <span class="muted small" x-text="answeredCount + ' von ' + decisions.length + ' beantwortet'"></span>
+                                </template>
+                                <span class="strip-spacer"></span>
+                                <label class="checkbox-label compact" x-show="decisions.length > 0">
+                                    <input type="checkbox" x-model="showOnlyOpen"> nur offene
+                                </label>
+                                <button class="icon-btn" x-show="getUnansweredSkippable().length > 0"
+                                        @click="skipAllOpen()" title="Alle offenen, überspringbaren Decisions überspringen">alle überspringen</button>
+                                <div class="dropdown" x-data="{ open: false }">
+                                    <button class="icon-btn" @click="open = !open">Highlight...</button>
+                                    <div x-show="open" class="dropdown-menu" @click.away="open = false">
+                                        <label class="checkbox-label compact"><input type="checkbox" x-model="highlightSettings.zoom" @change="saveHighlightSettings()"> Auf Element zoomen</label>
+                                        <label class="checkbox-label compact"><input type="checkbox" x-model="highlightSettings.hideOthers" @change="saveHighlightSettings()"> Andere ausblenden</label>
+                                        <label class="checkbox-label compact"><input type="checkbox" x-model="highlightSettings.showContext" @change="saveHighlightSettings()"> Kontext anzeigen</label>
+                                        <label class="number-label">Kontext-Tiefe
+                                            <input type="number" min="0" max="5" x-model.number="highlightSettings.contextDepth" @change="saveHighlightSettings()">
+                                        </label>
                                     </div>
-                                    <p class="project-description" x-text="project.description"></p>
-                                    <div class="project-meta">
-                                        <div class="meta-item">
-                                            <span class="meta-label">Backend:</span>
-                                            <span x-text="project.backend"></span>
-                                        </div>
-                                        <div class="meta-item">
-                                            <span class="meta-label">Domain:</span>
-                                            <span x-text="project.domain"></span>
-                                        </div>
-                                    </div>
-                                    <div class="project-actions">
-                                        <button class="btn btn-primary"
-                                                @click.stop="executeProject(project.id)"
-                                                :disabled="project.status === 'running'"
-                                                x-show="project.status !== 'running'">
-                                            Execute
-                                        </button>
-                                        <button class="btn btn-danger"
-                                                @click.stop="stopProject(project.id)"
-                                                x-show="project.status === 'running'">
-                                            Stop
-                                        </button>
-                                        <button class="btn btn-secondary"
-                                                @click.stop="$store.blender.openProject(project)"
-                                                :disabled="$store.blender.projectDisabled(project)"
-                                                :title="$store.blender.connected
-                                                        ? 'Loads this IFC in Blender (replaces the IFC currently loaded there)'
-                                                        : 'Starts Blender and loads this IFC once it has connected'">
-                                            <span x-text="$store.blender.projectLabel(project)"></span>
-                                        </button>
-                                        <button class="btn btn-secondary"
-                                                @click.stop="openEditForm(project)"
-                                                x-show="project.status !== 'running'">
-                                            Edit
-                                        </button>
-                                        <button class="btn btn-secondary"
-                                                @click.stop="deleteProject(project.id)"
-                                                x-show="project.status !== 'running'"
-                                                style="margin-left: auto;">
-                                            Delete
-                                        </button>
-                                    </div>
-                                </div>
-                            </template>
-                        </div>
-
-                        <!-- Selected Project Details -->
-                        <div x-show="selectedProject" class="project-details">
-                            <h3>Project Details</h3>
-                            <div class="detail-grid">
-                                <div class="detail-item">
-                                    <span class="detail-label">ID:</span>
-                                    <span x-text="selectedProject?.id"></span>
-                                </div>
-                                <div class="detail-item">
-                                    <span class="detail-label">IFC Path:</span>
-                                    <span x-text="selectedProject?.ifc_path" class="detail-path"></span>
-                                </div>
-                                <div class="detail-item">
-                                    <span class="detail-label">Created:</span>
-                                    <span x-text="selectedProject?.created_at"></span>
-                                </div>
-                                <div class="detail-item">
-                                    <span class="detail-label">Status:</span>
-                                    <span x-text="getStatusText(selectedProject?.status)"></span>
                                 </div>
                             </div>
 
+                            <div class="progress" x-show="decisions.length > 0"><div class="progress-bar" :style="{ width: progressPct + '%' }"></div></div>
+
+                            <div x-show="error" class="error compact"><span x-text="error"></span></div>
+                            <div x-show="$store.ui.debug" class="debug-box">
+                                DEBUG: Blender <span x-text="blenderConnected ? 'verbunden' : 'nicht verbunden'"></span>,
+                                pending=<span x-text="pending"></span>, Decisions=<span x-text="decisions.length"></span>
+                            </div>
+
+                            <div x-show="decisions.length === 0" class="muted pad">
+                                <span x-show="selectedProject?.status === 'running'">Der Lauf rechnet. Decisions erscheinen hier, sobald bim2sim fragt.</span>
+                                <span x-show="selectedProject?.status !== 'running'">Keine offenen Decisions. Beim Start eines Laufs erscheinen sie hier.</span>
+                            </div>
+
+                            <div class="dlist">
+                                <template x-for="decision in visibleDecisions" :key="decision.id">
+                                    <div class="drow" :class="{ 'answered': isAnswered(decision) && !isSkipped(decision), 'skipped': isSkipped(decision) }">
+                                        <div class="drow-main">
+                                            <div class="drow-q">
+                                                <button class="expander" @click="toggleExpand(decision.id)"
+                                                        x-show="decision.body || $store.ui.debug"
+                                                        x-text="expanded[decision.id] ? '▾' : '▸'"></button>
+                                                <span class="drow-question" x-text="decision.question"></span>
+                                                <span class="tag tag-prefill"
+                                                      x-show="decision.prefill !== undefined && decision.prefill !== null"
+                                                      :title="'Vorbelegt aus Decision-Set: ' + (decision.prefill_source || '')">Set</span>
+                                                <span class="tag" x-show="isSkipped(decision)">übersprungen</span>
+                                            </div>
+
+                                            <div class="drow-input">
+                                                <template x-if="isSkipped(decision)">
+                                                    <button class="icon-btn" @click="unskipDecision(decision.id)">rückgängig</button>
+                                                </template>
+
+                                                <template x-if="!isSkipped(decision) && kind(decision) === 'bool'">
+                                                    <label class="checkbox-label compact">
+                                                        <input type="checkbox" x-model="answers[decision.id]"> Ja
+                                                    </label>
+                                                </template>
+                                                <template x-if="!isSkipped(decision) && kind(decision) === 'list'">
+                                                    <select class="select-input" x-model="answers[decision.id]">
+                                                        <option value="">-- wählen --</option>
+                                                        <template x-for="(option, index) in (decision.options || [])" :key="index">
+                                                            <option :value="index" x-text="option"></option>
+                                                        </template>
+                                                    </select>
+                                                </template>
+                                                <template x-if="!isSkipped(decision) && kind(decision) === 'real'">
+                                                    <input type="number" step="any" class="number-input"
+                                                           x-model.number="answers[decision.id]"
+                                                           :placeholder="decision.default !== null && decision.default !== undefined ? 'Standard: ' + decision.default : 'Zahl'">
+                                                </template>
+                                                <template x-if="!isSkipped(decision) && (kind(decision) === 'string' || kind(decision) === 'guid')">
+                                                    <input type="text" class="text-input"
+                                                           x-model="answers[decision.id]"
+                                                           :placeholder="decision.default !== null && decision.default !== undefined ? 'Standard: ' + decision.default : (kind(decision) === 'guid' ? 'GUID' : 'Text')">
+                                                </template>
+                                                <template x-if="!isSkipped(decision) && kind(decision) === 'unknown'">
+                                                    <span class="inline-error" x-text="'Unbekannter Typ: ' + decision.type"></span>
+                                                </template>
+
+                                                <button class="icon-btn" x-show="hasGUID(decision)"
+                                                        @click="highlightElement(getGUID(decision))"
+                                                        :disabled="!blenderConnected"
+                                                        :title="blenderConnected ? 'Element in Blender hervorheben' : 'Blender nicht verbunden'">in Blender</button>
+                                                <button class="icon-btn" x-show="decision.allow_skip && !isSkipped(decision)"
+                                                        @click="skipDecision(decision.id)">überspringen</button>
+                                            </div>
+                                        </div>
+
+                                        <div class="drow-detail" x-show="expanded[decision.id]">
+                                            <div class="drow-body" x-show="decision.body" x-text="decision.body"></div>
+                                            <div class="debug-box" x-show="$store.ui.debug">
+                                                DEBUG: type=<span x-text="decision.type"></span>,
+                                                options=<span x-text="Array.isArray(decision.options) ? decision.options.length : 'keine'"></span>,
+                                                GUID=<span x-text="hasGUID(decision) ? getGUID(decision) : 'keine'"></span>,
+                                                key=<span x-text="decision.global_key || decision.id"></span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </template>
+                            </div>
+
+                            <div class="submit-bar" x-show="decisions.length > 0">
+                                <span class="inline-error" x-show="getUnansweredRequired().length > 0"
+                                      x-text="getUnansweredRequired().length + ' Pflicht-Decision(s) ohne Antwort'"></span>
+                                <span class="muted small" x-show="getUnansweredRequired().length === 0 && getUnansweredSkippable().length > 0"
+                                      x-text="getUnansweredSkippable().length + ' offene werden übersprungen'"></span>
+                                <span class="strip-spacer"></span>
+                                <button class="btn btn-primary" @click="submitAnswers()"
+                                        :disabled="loading || getUnansweredRequired().length > 0">
+                                    <span x-text="loading ? 'Sende...' : 'Antworten absenden'"></span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- ---- Live log ---- -->
+                        <div class="panel" x-data="logViewer({ embedded: true })"
+                             x-effect="setScope(selectedProject ? selectedProject.id : null, currentRun ? currentRun.run_id : null); setActive(selectedProject && selectedProject.status === 'running')">
+                            <div class="panel-head">
+                                <span class="panel-title">Log</span>
+                                <span class="muted small" x-show="levelCount('ERROR') > 0" style="color: var(--danger)"
+                                      x-text="levelCount('ERROR') + ' Fehler'"></span>
+                                <span class="muted small" x-show="levelCount('WARNING') > 0"
+                                      x-text="levelCount('WARNING') + ' Warnungen'"></span>
+                                <span class="strip-spacer"></span>
+                                <select class="select-input select-sm" x-model="logLevel">
+                                    <option value="all">alle</option>
+                                    <option value="error">Fehler</option>
+                                    <option value="warning">Warnungen</option>
+                                    <option value="info">Info</option>
+                                </select>
+                                <button class="icon-btn" @click="copyLogs()" :disabled="filteredLogs.length === 0"
+                                        x-text="copied ? 'kopiert' : 'kopieren'"></button>
+                            </div>
+                            <div x-ref="logContainer" class="log-container compact-log">
+                                <div x-show="filteredLogs.length === 0" class="log-empty">Noch keine Log-Einträge.</div>
+                                <template x-for="(log, index) in filteredLogs" :key="index">
+                                    <div class="log-entry" :class="getLevelClass(log.level)">
+                                        <span class="log-time" x-text="log.time"></span>
+                                        <span class="log-level" x-text="log.level"></span>
+                                        <span class="log-message">
+                                            <template x-if="!isMultiline(log)"><span x-text="log.message"></span></template>
+                                            <template x-if="isMultiline(log)">
+                                                <span>
+                                                    <span x-text="expandedLogs[index] ? log.message : firstLine(log)" class="log-pre"></span>
+                                                    <button class="icon-btn" @click="toggleLog(index)"
+                                                            x-text="expandedLogs[index] ? 'weniger' : '+' + extraLineCount(log) + ' Zeilen'"></button>
+                                                </span>
+                                            </template>
+                                        </span>
+                                    </div>
+                                </template>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ================= Tab: Decision-Sets ================= -->
+                <div x-show="selectedProject && !showCreateForm && activeTab === 'sets'">
                             <template x-if="selectedProject">
                             <!-- Decision Sets -->
                             <div class="decision-sets">
@@ -848,542 +1007,276 @@
                                 </div>
                             </div>
                             </template>
+                </div>
 
-                            <!-- Run History -->
-                            <div class="run-history">
-                                <div class="decisions-header" style="margin-bottom: 1rem;">
-                                    <h3 style="margin: 0;">Run History</h3>
-                                    <button class="btn btn-secondary"
-                                            @click="loadRuns(selectedProject.id)">
-                                        Refresh
-                                    </button>
-                                </div>
+                <!-- ================= Tab: Verlauf ================= -->
+                <div x-show="selectedProject && !showCreateForm && activeTab === 'history'" class="history-tab">
+                    <div class="panel-head">
+                        <span class="panel-title">Läufe</span>
+                        <span class="strip-spacer"></span>
+                        <button class="icon-btn" @click="loadRuns(selectedProject.id)">aktualisieren</button>
+                    </div>
+                    <div x-show="loadingRuns" class="muted pad">Lade...</div>
+                    <div x-show="!loadingRuns && projectRuns.length === 0" class="muted pad">Noch keine Läufe.</div>
 
-                                <div x-show="loadingRuns" class="loading">
-                                    Loading run history...
-                                </div>
+                    <template x-for="run in projectRuns" :key="run.run_id">
+                        <div class="run-item">
+                            <div class="run-item-header" @click="toggleRunDetail(run)">
+                                <span class="status-pill" :class="'status-' + run.status" x-text="run.status"></span>
+                                <span x-text="formatRunTime(run.started_at)"></span>
+                                <span class="muted" x-show="getRunDuration(run)" x-text="getRunDuration(run)"></span>
+                                <span class="tag" x-show="run.used_decision_set" x-text="'Set: ' + run.used_decision_set"></span>
+                                <span class="muted small mono" x-show="$store.ui.debug" x-text="run.run_id"></span>
+                                <span class="strip-spacer"></span>
+                                <span x-text="expandedRunId === run.run_id ? '▾' : '▸'"></span>
+                            </div>
 
-                                <div x-show="!loadingRuns && projectRuns.length === 0" class="placeholder">
-                                    No runs yet for this project.
-                                </div>
+                            <div x-show="expandedRunId === run.run_id" class="run-item-detail">
+                                <div x-show="loadingRunDetail" class="muted pad">Lade Details...</div>
+                                <template x-if="expandedRunDetail && expandedRunId === run.run_id">
+                                    <div>
+                                        <div x-show="expandedRunDetail.error" class="error compact" x-text="expandedRunDetail.error"></div>
 
-                                <div x-show="!loadingRuns && projectRuns.length > 0" class="run-list">
-                                    <template x-for="run in projectRuns" :key="run.run_id">
-                                        <div class="run-item">
-                                            <div class="run-item-header" @click="toggleRunDetail(run)">
-                                                <span class="status-badge" :class="'status-' + run.status">
-                                                    <span x-text="run.status"></span>
-                                                </span>
-                                                <span class="run-time" x-text="formatRunTime(run.started_at)"></span>
-                                                <span class="run-duration" x-show="getRunDuration(run)"
-                                                      x-text="getRunDuration(run)"></span>
-                                                <span class="run-toggle-icon"
-                                                      x-text="expandedRunId === run.run_id ? '▾' : '▸'"></span>
+                                        <div x-show="expandedRunDetail.project_path" class="path-row">
+                                            <span class="path-label">Ordner</span>
+                                            <code class="path-value" x-text="expandedRunDetail.project_path"></code>
+                                            <button class="icon-btn" @click="copyRunPath(expandedRunDetail)"
+                                                    x-text="copiedPathRunId === expandedRunDetail.run_id ? 'kopiert' : 'kopieren'"></button>
+                                            <button class="icon-btn" @click="openRunFolder(expandedRunDetail)">öffnen</button>
+                                        </div>
+
+                                        <div x-show="$store.ui.debug">
+                                            <div class="small muted">Verwendete Einstellungen (DEBUG)</div>
+                                            <pre class="run-settings-json" x-text="JSON.stringify(expandedRunDetail.settings_snapshot, null, 2)"></pre>
+                                        </div>
+
+                                        <div class="panel-head">
+                                            <span class="panel-title">Log</span>
+                                            <span class="muted small" x-text="'(' + (expandedRunDetail.logs?.length || 0) + ' Einträge)'"></span>
+                                            <span class="strip-spacer"></span>
+                                            <button class="icon-btn" @click="copyRunLog(expandedRunDetail)"
+                                                    title="Kopiert Status, Einstellungen und Log dieses Laufs"
+                                                    x-text="copiedRunId === expandedRunDetail.run_id ? 'kopiert' : 'Lauf kopieren'"></button>
+                                        </div>
+                                        <div class="log-container compact-log">
+                                            <div x-show="!expandedRunDetail.logs || expandedRunDetail.logs.length === 0" class="log-empty">
+                                                Keine Log-Einträge für diesen Lauf.
                                             </div>
-
-                                            <div x-show="expandedRunId === run.run_id" class="run-item-detail">
-                                                <div x-show="loadingRunDetail" class="loading">
-                                                    Loading details...
+                                            <template x-for="(log, idx) in (expandedRunDetail.logs || []).filter(l => $store.ui.debug || l.level !== 'DEBUG')" :key="idx">
+                                                <div class="log-entry" :class="'log-' + log.level.toLowerCase()">
+                                                    <span class="log-time" x-text="log.time"></span>
+                                                    <span class="log-level" x-text="log.level"></span>
+                                                    <span class="log-message log-pre" x-text="log.message"></span>
                                                 </div>
-
-                                                <template x-if="expandedRunDetail && expandedRunId === run.run_id">
-                                                    <div>
-                                                        <div x-show="expandedRunDetail.error" class="error">
-                                                            <span x-text="expandedRunDetail.error"></span>
-                                                        </div>
-
-                                                        <div x-show="expandedRunDetail.project_path" class="run-folder">
-                                                            <span class="run-folder-label">Folder</span>
-                                                            <code class="run-folder-path" x-text="expandedRunDetail.project_path"></code>
-                                                            <button class="btn btn-secondary run-folder-btn"
-                                                                    @click="copyRunPath(expandedRunDetail)">
-                                                                <span x-text="copiedPathRunId === expandedRunDetail.run_id ? 'Copied!' : 'Copy path'"></span>
-                                                            </button>
-                                                            <button class="btn btn-secondary run-folder-btn"
-                                                                    @click="openRunFolder(expandedRunDetail)">
-                                                                Open folder
-                                                            </button>
-                                                        </div>
-
-                                                        <h4>Settings used</h4>
-                                                        <pre class="run-settings-json" x-text="JSON.stringify(expandedRunDetail.settings_snapshot, null, 2)"></pre>
-
-                                                        <h4 style="display: flex; align-items: center; gap: 0.75rem;">
-                                                            <span>Log</span>
-                                                            <span style="font-weight: normal; color: var(--text-secondary); font-size: 0.8rem;"
-                                                                  x-text="'(' + (expandedRunDetail.logs?.length || 0) + ' entries)'"></span>
-                                                            <button class="btn btn-secondary" style="margin-left: auto; padding: 0.25rem 0.75rem; font-size: 0.8rem;"
-                                                                    @click="copyRunLog(expandedRunDetail)"
-                                                                    title="Copies status, settings and log of this run">
-                                                                <span x-text="copiedRunId === expandedRunDetail.run_id ? 'Copied!' : 'Copy run'"></span>
-                                                            </button>
-                                                        </h4>
-                                                        <div class="log-container run-log-container">
-                                                            <div x-show="!expandedRunDetail.logs || expandedRunDetail.logs.length === 0"
-                                                                 class="log-empty">
-                                                                No log entries recorded for this run.
-                                                            </div>
-                                                            <template x-for="(log, idx) in expandedRunDetail.logs" :key="idx">
-                                                                <div class="log-entry" :class="'log-' + log.level.toLowerCase()">
-                                                                    <span class="log-time" x-text="log.time"></span>
-                                                                    <span class="log-level" x-text="log.level"></span>
-                                                                    <span class="log-message" x-text="log.message"></span>
-                                                                </div>
-                                                            </template>
-                                                        </div>
-                                                    </div>
-                                                </template>
-                                            </div>
-                                        </div>
-                                    </template>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Decisions View -->
-                <div x-show="currentView === 'decisions'" x-data="decisionManager" class="view">
-                    <div class="decisions-header">
-                        <div>
-                            <h2>Decisions</h2>
-                            <div x-show="pending && decisions.length > 0" class="bunch-info">
-                                <span x-text="`Current DecisionBunch: ${decisions.length} decision(s) pending`"></span>
-                            </div>
-                            <!-- Debug: Blender Connection Status -->
-                            <div style="font-size: 0.8rem; margin-top: 0.5rem; padding: 0.5rem; background: #f1f5f9; border-radius: 4px;">
-                                <strong>DEBUG:</strong> Blender Connected:
-                                <span :style="{color: blenderConnected ? '#10b981' : '#ef4444'}"
-                                      x-text="blenderConnected ? 'YES' : 'NO'"></span>
-                                <br>
-                                <small x-show="!blenderConnected">
-                                    → Highlight buttons will be disabled
-                                </small>
-                            </div>
-                        </div>
-
-                        <!-- Highlight Settings -->
-                        <div class="highlight-settings" x-data="{ showSettings: false }">
-                            <button class="btn btn-secondary" @click="showSettings = !showSettings">
-                                Highlight Options
-                            </button>
-
-                            <div x-show="showSettings" class="settings-panel" @click.away="showSettings = false">
-                                <label class="checkbox-label">
-                                    <input type="checkbox" x-model="highlightSettings.zoom" @change="saveHighlightSettings()">
-                                    <span>Zoom to Element</span>
-                                </label>
-                                <label class="checkbox-label">
-                                    <input type="checkbox" x-model="highlightSettings.hideOthers" @change="saveHighlightSettings()">
-                                    <span>Hide Other Elements</span>
-                                </label>
-                                <label class="checkbox-label">
-                                    <input type="checkbox" x-model="highlightSettings.showContext" @change="saveHighlightSettings()">
-                                    <span>Show Context Elements</span>
-                                </label>
-                                <label class="number-label">
-                                    <span>Context Depth:</span>
-                                    <input type="number" min="0" max="5"
-                                           x-model.number="highlightSettings.contextDepth"
-                                           @change="saveHighlightSettings()">
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div x-show="!pending && decisions.length === 0" class="placeholder">
-                        No pending decisions. Execute a project to start the workflow.
-                    </div>
-
-                    <div x-show="error" class="error">
-                        Error: <span x-text="error"></span>
-                    </div>
-
-                    <div x-show="pending && decisions.length > 0" class="decisions-container">
-                        <template x-for="decision in decisions" :key="decision.id">
-                            <div class="decision-card">
-                                <div class="decision-header">
-                                    <h3 x-text="decision.question"></h3>
-                                    <span class="decision-type" x-text="decision.type"></span>
-                                </div>
-
-                                <div x-show="decision.prefill !== undefined && decision.prefill !== null"
-                                     class="decision-prefill-note">
-                                    Vorbelegt aus Decision-Set: <span x-text="decision.prefill_source"></span>
-                                </div>
-
-                                <div x-show="decision.body" class="decision-body" x-text="decision.body"></div>
-
-                                <div class="decision-input">
-                                    <!-- DEBUG: Show decision structure -->
-                                    <div style="font-size: 0.8rem; color: #666; margin-bottom: 0.5rem; padding: 0.5rem; background: #f1f5f9; border-radius: 4px;">
-                                        <strong>DEBUG INFO:</strong><br>
-                                        Type: <span x-text="decision.type"></span><br>
-                                        Has options: <span x-text="decision.options ? 'YES' : 'NO'"></span><br>
-                                        Options type: <span x-text="Array.isArray(decision.options) ? 'Array' : typeof decision.options"></span><br>
-                                        Options length: <span x-text="decision.options ? decision.options.length : 0"></span><br>
-                                        Has body: <span x-text="decision.body ? 'YES' : 'NO'"></span><br>
-                                        GUID: <span x-text="hasGUID(decision) ? getGUID(decision) : 'none'" :style="{color: hasGUID(decision) ? '#2563eb' : '#94a3b8', fontFamily: hasGUID(decision) ? 'monospace' : 'inherit'}"></span>
-                                    </div>
-
-                                    <!-- BoolDecision -->
-                                    <div x-show="decision.type === 'BoolDecision' || decision.type === 'DecisionBool'">
-                                        <label class="checkbox-input">
-                                            <input type="checkbox" x-model="answers[decision.id]">
-                                            <span>Yes / No</span>
-                                        </label>
-                                    </div>
-
-                                    <!-- ListDecision -->
-                                    <div x-show="decision.type === 'ListDecision' || decision.type === 'DecisionList'">
-                                        <div x-show="!decision.options || !Array.isArray(decision.options)" class="error">
-                                            ERROR: Options not available or not an array!<br>
-                                            Check console for decision structure.
-                                        </div>
-
-                                        <select x-show="decision.options && Array.isArray(decision.options)"
-                                                x-model="answers[decision.id]"
-                                                class="select-input"
-                                                @change="console.log('Selected:', $event.target.value, 'for', decision.id)">
-                                            <option value="">-- Select an option --</option>
-                                            <template x-for="(option, index) in decision.options" :key="index">
-                                                <option :value="index">
-                                                    <span x-text="option"></span>
-                                                </option>
                                             </template>
-                                        </select>
-
-                                        <!-- Debug: Show first 3 options -->
-                                        <div x-show="decision.options && decision.options.length > 0" style="font-size: 0.75rem; color: #666; margin-top: 0.5rem;">
-                                            First option: <span x-text="decision.options[0]"></span><br>
-                                            Total: <span x-text="decision.options.length"></span> options
-                                        </div>
-                                    </div>
-
-                                    <!-- RealDecision -->
-                                    <div x-show="decision.type === 'RealDecision' || decision.type === 'DecisionReal'">
-                                        <input type="number" step="0.01"
-                                               x-model.number="answers[decision.id]"
-                                               class="number-input"
-                                               :placeholder="decision.default !== null ? 'Default: ' + decision.default : 'Enter a number'">
-                                    </div>
-
-                                    <!-- StringDecision -->
-                                    <div x-show="decision.type === 'StringDecision' || decision.type === 'DecisionString'">
-                                        <input type="text"
-                                               x-model="answers[decision.id]"
-                                               class="text-input"
-                                               :placeholder="decision.default !== null ? 'Default: ' + decision.default : 'Enter text'">
-                                    </div>
-
-                                    <!-- GUIDDecision -->
-                                    <div x-show="decision.type === 'GUIDDecision' || decision.type === 'DecisionGUID'">
-                                        <input type="text"
-                                               x-model="answers[decision.id]"
-                                               class="text-input"
-                                               placeholder="Enter GUID">
-                                    </div>
-
-                                    <!-- Fallback: Unknown type -->
-                                    <div x-show="!['BoolDecision','DecisionBool','ListDecision','DecisionList','RealDecision','DecisionReal','StringDecision','DecisionString','GUIDDecision','DecisionGUID'].includes(decision.type)">
-                                        <div class="error">
-                                            Unknown decision type: <span x-text="decision.type"></span>
-                                            <br>
-                                            <small>Check console for decision structure</small>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                <div class="decision-actions">
-                                    <div class="action-buttons">
-                                        <button class="btn btn-highlight"
-                                                @click="highlightElement(getGUID(decision))"
-                                                :disabled="!blenderConnected || !hasGUID(decision)"
-                                                x-show="hasGUID(decision)"
-                                                @mouseenter="console.log('Blender connected?', blenderConnected, 'Has GUID?', hasGUID(decision))">
-                                            <span x-text="!blenderConnected ? 'Blender Offline' : 'Highlight in Blender'"></span>
-                                        </button>
-
-                                        <!-- Debug: Show why button is disabled -->
-                                        <span x-show="hasGUID(decision) && !blenderConnected"
-                                              style="font-size: 0.75rem; color: #ef4444;">
-                                        </span>
-
-                                        <button class="btn btn-secondary btn-skip"
-                                                @click="skipDecision(decision.id)"
-                                                x-show="decision.allow_skip">
-                                            Skip This Decision
-                                        </button>
-                                    </div>
-
-                                    <div x-show="decision.allow_skip" class="skip-info">
-
-                                    </div>
-                                </div>
-                            </div>
-                        </template>
-
-                        <div class="submit-section" style="flex-direction: column; align-items: center; gap: 0.75rem;">
-                            <div x-show="getUnansweredRequired().length > 0"
-                                 style="font-size: 0.875rem; color: var(--danger); text-align: center;">
-                                <span x-text="getUnansweredRequired().length"></span> required decision(s) still need an answer.
-                            </div>
-                            <div x-show="getUnansweredSkippable().length > 0"
-                                 style="font-size: 0.875rem; color: var(--text-secondary); text-align: center;">
-                                <span x-text="getUnansweredSkippable().length"></span> unanswered decision(s) will be skipped automatically.
-                            </div>
-                            <button class="btn btn-primary btn-large"
-                                    @click="submitAnswers()"
-                                    :disabled="loading || getUnansweredRequired().length > 0">
-                                <span x-text="loading ? 'Submitting...' : 'Submit All Answers'"></span>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Log View -->
-                <div x-show="currentView === 'log'" x-data="logViewer" class="view">
-                    <div class="decisions-header">
-                        <h2>Execution Log</h2>
-                        <div class="action-buttons">
-                            <label class="checkbox-label" style="font-size: 0.875rem;">
-                                <input type="checkbox" x-model="autoRefresh">
-                                Auto-refresh
-                            </label>
-                            <label class="checkbox-label" style="font-size: 0.875rem;">
-                                <input type="checkbox" x-model="showNoise" @change="loadLogs()">
-                                Show polling/connection noise
-                            </label>
-                            <button class="btn btn-secondary" @click="loadLogs()">
-                                Refresh
-                            </button>
-                            <button class="btn btn-secondary" @click="copyLogs()"
-                                    :disabled="filteredLogs.length === 0"
-                                    title="Copies the entries currently shown (respects the filters)">
-                                <span x-text="copied ? 'Copied!' : 'Copy log'"></span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Filter Bar -->
-                    <div style="display: flex; gap: 0.75rem; margin-bottom: 1rem; align-items: center;">
-                        <input type="text" class="text-input" x-model="filter"
-                               placeholder="Filter log messages..."
-                               style="flex: 1;">
-                        <select class="select-input" x-model="logLevel" style="width: 140px;">
-                            <option value="all">All Levels</option>
-                            <option value="error">Error</option>
-                            <option value="warning">Warning</option>
-                            <option value="info">Info</option>
-                            <option value="debug">Debug</option>
-                        </select>
-                        <button class="btn btn-secondary" @click="clearFilter()"
-                                x-show="filter">Clear</button>
-                    </div>
-
-                    <!-- Log Container -->
-                    <div x-ref="logContainer" class="log-container">
-                        <div x-show="filteredLogs.length === 0" class="log-empty">
-                            No log entries yet. Execute a project to see output here.
-                        </div>
-                        <template x-for="(log, index) in filteredLogs" :key="index">
-                            <div class="log-entry" :class="getLevelClass(log.level)">
-                                <span class="log-time" x-text="log.time"></span>
-                                <span class="log-level" x-text="log.level"></span>
-                                <span class="log-message" x-text="log.message"></span>
-                            </div>
-                        </template>
-                    </div>
-
-                    <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.5rem;"
-                         x-text="filteredLogs.length + ' entries shown'"></div>
-                </div>
-
-                <!-- Settings View -->
-                <div x-show="currentView === 'settings'" x-data="globalSettings" class="view">
-                    <h2>Global Settings</h2>
-
-                    <div class="info">
-                        Machine-specific values, such as where EnergyPlus or the AixLib library is installed.
-                        They apply to every project as a fallback. A value set in the project itself takes precedence.
-                        Backends that don't use a setting simply ignore it.
-                    </div>
-
-                    <div x-show="error" class="error">
-                        <span x-text="error"></span>
-                    </div>
-
-                    <div x-show="loading" class="loading">Loading settings...</div>
-
-                    <div x-show="!loading">
-                        <!-- Suggested entries -->
-                        <div class="form-section">
-                            <h4>Installation paths</h4>
-                            <div class="settings-grid">
-                                <template x-for="entry in known" :key="entry.name">
-                                    <div class="form-group setting-item">
-                                        <label class="form-label" x-text="entry.label"></label>
-                                        <input type="text" class="text-input"
-                                               x-model="values[entry.name]"
-                                               :placeholder="entry.placeholder">
-                                        <div class="setting-desc" x-text="entry.description"></div>
-                                        <div class="setting-desc">
-                                            <code x-text="entry.name"></code>
-                                            <span x-show="entry.is_path && values[entry.name] && pathChecks[entry.name] === true"
-                                                  class="path-ok"> -- path found</span>
-                                            <span x-show="entry.is_path && !entry.create_if_missing && values[entry.name] && pathChecks[entry.name] === false"
-                                                  class="path-missing"> -- path not found (as of last save)</span>
-                                            <span x-show="entry.create_if_missing && values[entry.name] && pathChecks[entry.name] === false"
-                                                  class="setting-desc"> -- folder will be created on the first run</span>
                                         </div>
                                     </div>
                                 </template>
                             </div>
                         </div>
+                    </template>
+                </div>
 
-                        <!-- Custom entries -->
-                        <div class="form-section">
-                            <h4>Other settings</h4>
-                            <div class="setting-desc" style="margin-bottom: 0.75rem;">
-                                Any SimSettings name works here, for example a Dymola-related setting.
-                            </div>
+            </section>
+        </div>
 
-                            <div x-show="custom.length === 0" class="setting-desc">No other settings defined.</div>
+        <!-- ===================== EINSTELLUNGEN ===================== -->
+        <div x-show="currentView === 'settings'" x-data="globalSettings" class="page">
+            <h2>Einstellungen</h2>
 
-                            <template x-for="(row, index) in custom" :key="index">
-                                <div class="custom-setting-row">
-                                    <input type="text" class="text-input" x-model="row.key"
-                                           placeholder="Setting name">
-                                    <input type="text" class="text-input" x-model="row.value"
-                                           placeholder="Value">
-                                    <button class="btn btn-secondary" @click="removeCustom(index)"
-                                            title="Remove this entry">Remove</button>
+            <div class="form-section">
+                <h4>Anzeige</h4>
+                <label class="checkbox-label">
+                    <input type="checkbox" :checked="$store.ui.debug" @change="$store.ui.setDebug($event.target.checked)">
+                    <div>
+                        <span class="form-label">Debug-Informationen anzeigen</span>
+                        <div class="setting-desc">Blendet Log- und Server-Ansicht, Debug-Zeilen in Decisions und Logs, IDs und technische Details ein. Gilt nur für diesen Browser.</div>
+                    </div>
+                </label>
+            </div>
+
+            <div class="info">
+                Rechnerspezifische Werte, etwa der Installationsort von EnergyPlus oder AixLib. Sie gelten als Fallback
+                für alle Projekte, ein Wert im Projekt hat Vorrang. Backends, die eine Einstellung nicht nutzen, ignorieren sie.
+            </div>
+
+            <div x-show="error" class="error compact"><span x-text="error"></span></div>
+            <div x-show="loading" class="muted pad">Lade Einstellungen...</div>
+
+            <div x-show="!loading">
+                <div class="form-section">
+                    <h4>Installationspfade</h4>
+                    <div class="settings-grid">
+                        <template x-for="entry in known" :key="entry.name">
+                            <div class="form-group setting-item">
+                                <label class="form-label" x-text="entry.label"></label>
+                                <div class="input-row">
+                                    <input type="text" class="text-input" x-model="values[entry.name]" :placeholder="entry.placeholder">
+                                    <button class="btn btn-sm" type="button" x-show="entry.is_path" @click="browse(entry)">Durchsuchen...</button>
                                 </div>
-                            </template>
-
-                            <button class="btn btn-secondary" @click="addCustom()"
-                                    style="margin-top: 0.5rem;">+ Add setting</button>
-                        </div>
-
-                        <div class="form-actions">
-                            <span x-show="saved" class="path-ok" style="align-self: center;">Saved</span>
-                            <button class="btn btn-primary" @click="save()" :disabled="saving">
-                                <span x-text="saving ? 'Saving...' : 'Save'"></span>
-                            </button>
-                        </div>
+                                <div class="setting-desc" x-text="entry.description"></div>
+                                <div class="setting-desc">
+                                    <code x-show="$store.ui.debug" x-text="entry.name"></code>
+                                    <span x-show="entry.is_path && values[entry.name] && pathChecks[entry.name] === true" class="path-ok">Pfad gefunden</span>
+                                    <span x-show="entry.is_path && !entry.create_if_missing && values[entry.name] && pathChecks[entry.name] === false" class="path-missing">Pfad nicht gefunden (Stand letztes Speichern)</span>
+                                    <span x-show="entry.create_if_missing && values[entry.name] && pathChecks[entry.name] === false">Ordner wird beim ersten Lauf angelegt</span>
+                                </div>
+                            </div>
+                        </template>
                     </div>
                 </div>
 
-                <!-- Server View -->
-                <div x-show="currentView === 'server'" class="view">
-                    <h2>Server Management</h2>
-
-                    <div class="server-status">
-                        <h3>GUI Server</h3>
-                        <div class="status-box">
-                            <span class="status-label">Status:</span>
-                            <span class="status-value" :class="{ 'success': serverConnected }">
-                                <span x-text="serverConnected ? 'Running' : 'Offline'"></span>
-                            </span>
+                <div class="form-section">
+                    <h4>Weitere Einstellungen</h4>
+                    <div class="setting-desc">Jeder SimSettings-Name funktioniert, zum Beispiel eine Dymola-Einstellung.</div>
+                    <div x-show="custom.length === 0" class="setting-desc">Keine weiteren Einstellungen.</div>
+                    <template x-for="(row, index) in custom" :key="index">
+                        <div class="custom-setting-row">
+                            <input type="text" class="text-input" x-model="row.key" placeholder="Name">
+                            <input type="text" class="text-input" x-model="row.value" placeholder="Wert">
+                            <button class="btn btn-sm" @click="removeCustom(index)">Entfernen</button>
                         </div>
-                        <div class="status-box">
-                            <span class="status-label">Address:</span>
-                            <span class="status-value" x-text="serverAddress"></span>
-                        </div>
-                    </div>
-
-                    <div class="server-status">
-                        <h3>Blender Connection</h3>
-                        <div class="status-box">
-                            <span class="status-label">Status:</span>
-                            <span class="status-value" :class="{ 'success': blenderConnected }">
-                                <span x-text="{ connected: 'Connected',
-                                                starting: 'Starting...',
-                                                unconnected: 'Running, not connected',
-                                                offline: 'Waiting for connection...' }[$store.blender.state]"></span>
-                            </span>
-                        </div>
-                        <div class="status-box" x-show="blenderConnected && blenderInfo">
-                            <span class="status-label">Client:</span>
-                            <span class="status-value" x-text="blenderInfo?.address || 'Unknown'"></span>
-                        </div>
-                        <div class="status-box" x-show="blenderConnected">
-                            <span class="status-label">IFC in Blender:</span>
-                            <span class="status-value">
-                                <span x-show="$store.blender.ifc.loading">Loading...</span>
-                                <span x-show="!$store.blender.ifc.loading && $store.blender.ifc.loaded"
-                                      x-text="($store.blender.ifc.path || '').split(/[\\/]/).pop()"></span>
-                                <span x-show="!$store.blender.ifc.loading && !$store.blender.ifc.loaded">none loaded</span>
-                            </span>
-                        </div>
-                        <div class="status-box">
-                            <span class="status-label">TCP Port:</span>
-                            <span class="status-value">65432</span>
-                        </div>
-                        <p class="info" x-show="$store.blender.state === 'offline'">
-                            Waiting for Blender to connect. Start Blender here, or start it yourself and click
-                            "Connect" in the bim2sim panel (N-Panel). The Blender path can be set in the
-                            Settings tab.
-                            <span x-show="$store.blender.selectedProject">
-                                The IFC of the selected project
-                                (<strong x-text="$store.blender.selectedProject?.name"></strong>)
-                                is loaded as soon as Blender is connected.
-                            </span>
-                        </p>
-                        <p class="info" x-show="$store.blender.state === 'starting'">
-                            Blender is starting and will connect automatically.
-                        </p>
-                        <p class="info" x-show="$store.blender.state === 'unconnected'">
-                            Blender is running but has not connected. Automatic connection did not work,
-                            so click "Connect" in the bim2sim panel (N-Panel) in Blender. Make sure the
-                            bim2sim add-on is enabled.
-                        </p>
-                        <button class="btn btn-primary" style="margin-top: 0.5rem;"
-                                x-show="$store.blender.state === 'offline'"
-                                @click="$store.blender.start()" :disabled="$store.blender.launching">
-                            <span x-text="$store.blender.launching ? 'Starting...' : 'Start Blender'"></span>
-                        </button>
-                        <p class="error" x-show="$store.blender.error" x-text="$store.blender.error"></p>
-                        <p class="error" x-show="$store.blender.ifc.error" x-text="$store.blender.ifc.error"></p>
-                        <p class="info success-info" x-show="blenderConnected">
-                            Blender is connected and ready for visualization commands.
-                        </p>
-                    </div>
+                    </template>
+                    <button class="btn btn-sm" @click="addCustom()">+ Einstellung</button>
                 </div>
 
-                <!-- About View -->
-                <div x-show="currentView === 'about'" class="view">
-                    <h2>About bim2sim GUI</h2>
-                    <div class="about-content">
-                        <p><strong>Version:</strong> 0.5.0</p>
-                        <p><strong>Status:</strong> Phase 2 - Frontend Development Ongoing</p>
-
-                        <h3>Implementation Progress</h3>
-                        <ul class="progress-list">
-                            <li class="done">Phase 1: Backend Foundation</li>
-                            <li class="done">Phase 2: Project & Decision Management</li>
-                            <li class="current">Phase 3: Integration & Testing</li>
-                            <li>Phase 4: Advanced Features</li>
-                        </ul>
-
-                        <h3>Technology Stack</h3>
-                        <ul>
-                            <li><strong>Backend:</strong> Flask + Flask-SocketIO</li>
-                            <li><strong>Frontend:</strong> Alpine.js + Vanilla JavaScript</li>
-                            <li><strong>Communication:</strong> REST API + WebSocket + TCP</li>
-                            <li><strong>Visualization:</strong> Blender + Bonsai BIM</li>
-                        </ul>
-                    </div>
+                <div class="form-actions">
+                    <span x-show="saved" class="path-ok">Gespeichert</span>
+                    <button class="btn btn-primary" @click="save()" :disabled="saving">
+                        <span x-text="saving ? 'Speichere...' : 'Speichern'"></span>
+                    </button>
                 </div>
             </div>
-        </main>
+        </div>
 
-        <!-- Footer -->
-        <footer>
-            <p>bim2sim GUI - Building Information Modeling to Simulation</p>
-        </footer>
+        <!-- ===================== LOG (debug) ===================== -->
+        <div x-show="currentView === 'log'" x-data="logViewer" class="page">
+            <div class="page-head">
+                <h2>Log</h2>
+                <label class="checkbox-label compact"><input type="checkbox" x-model="autoRefresh"> Auto-Refresh</label>
+                <label class="checkbox-label compact"><input type="checkbox" x-model="showNoise" @change="loadLogs()"> Polling-Rauschen zeigen</label>
+                <button class="btn btn-sm" @click="loadLogs()">Aktualisieren</button>
+                <button class="btn btn-sm" @click="copyLogs()" :disabled="filteredLogs.length === 0" x-text="copied ? 'Kopiert' : 'Log kopieren'"></button>
+            </div>
+            <div class="input-row" style="margin-bottom: 6px;">
+                <input type="text" class="text-input" x-model="filter" placeholder="Log filtern...">
+                <select class="select-input select-sm" x-model="logLevel">
+                    <option value="all">alle Level</option>
+                    <option value="error">Error</option>
+                    <option value="warning">Warning</option>
+                    <option value="info">Info</option>
+                    <option value="debug">Debug</option>
+                </select>
+                <button class="btn btn-sm" @click="clearFilter()" x-show="filter">Leeren</button>
+            </div>
+            <div x-ref="logContainer" class="log-container tall-log">
+                <div x-show="filteredLogs.length === 0" class="log-empty">Keine Einträge.</div>
+                <template x-for="(log, index) in filteredLogs" :key="index">
+                    <div class="log-entry" :class="getLevelClass(log.level)">
+                        <span class="log-time" x-text="log.time"></span>
+                        <span class="log-level" x-text="log.level"></span>
+                        <span class="log-message log-pre" x-text="log.message"></span>
+                    </div>
+                </template>
+            </div>
+            <div class="muted small" x-text="filteredLogs.length + ' Einträge'"></div>
+        </div>
+
+        <!-- ===================== SERVER (debug) ===================== -->
+        <div x-show="currentView === 'server'" class="page">
+            <h2>Server</h2>
+            <div class="kv"><span>GUI-Server</span><span :class="{ 'success': serverConnected }" x-text="serverConnected ? 'läuft' : 'offline'"></span></div>
+            <div class="kv"><span>Adresse</span><span x-text="serverAddress"></span></div>
+            <h3>Blender-Verbindung</h3>
+            <div class="kv"><span>Status</span>
+                <span :class="{ 'success': blenderConnected }"
+                      x-text="{ connected: 'verbunden', starting: 'startet...', unconnected: 'läuft, nicht verbunden', offline: 'wartet auf Verbindung' }[$store.blender.state]"></span></div>
+            <div class="kv" x-show="blenderConnected && blenderInfo"><span>Client</span><span x-text="blenderInfo?.address || 'unbekannt'"></span></div>
+            <div class="kv" x-show="blenderConnected"><span>IFC in Blender</span>
+                <span>
+                    <span x-show="$store.blender.ifc.loading">lädt...</span>
+                    <span x-show="!$store.blender.ifc.loading && $store.blender.ifc.loaded"
+                          x-text="($store.blender.ifc.path || '').split(/[\\/]/).pop()"></span>
+                    <span x-show="!$store.blender.ifc.loading && !$store.blender.ifc.loaded">keine</span>
+                </span></div>
+            <div class="kv"><span>TCP-Port</span><span>65432</span></div>
+            <p class="info" x-show="$store.blender.state === 'offline'">
+                Wartet auf Blender. Hier starten, oder selbst starten und im bim2sim-Panel (N-Panel) auf Connect klicken.
+                Der Blender-Pfad lässt sich in den Einstellungen setzen.
+            </p>
+            <p class="info" x-show="$store.blender.state === 'unconnected'">
+                Blender läuft, hat sich aber nicht verbunden. Im bim2sim-Panel auf Connect klicken und prüfen, ob das Add-on aktiv ist.
+            </p>
+            <p class="error compact" x-show="$store.blender.error" x-text="$store.blender.error"></p>
+            <p class="error compact" x-show="$store.blender.ifc.error" x-text="$store.blender.ifc.error"></p>
+        </div>
+
+        <!-- ===================== INFO ===================== -->
+        <div x-show="currentView === 'about'" class="page">
+            <h2>bim2sim GUI</h2>
+            <p><strong>Version:</strong> 0.5.0</p>
+            <p><strong>Technik:</strong> Flask + Flask-SocketIO, Alpine.js, Blender/Bonsai über TCP</p>
+            <p class="muted small">Debug-Ansichten lassen sich in den Einstellungen einblenden.</p>
+        </div>
+    </main>
+
+    <!-- ===================== Folder / file picker ===================== -->
+    <div class="modal-backdrop" x-show="$store.picker.visible" @keydown.escape.window="$store.picker.close()"
+         @click.self="$store.picker.close()">
+        <div class="modal">
+            <div class="modal-head">
+                <strong x-text="$store.picker.title"></strong>
+                <button class="icon-btn" @click="$store.picker.close()">schließen</button>
+            </div>
+
+            <div class="picker-roots">
+                <template x-for="root in $store.picker.roots" :key="root.path">
+                    <button class="icon-btn" @click="$store.picker.navigate(root.path)" x-text="root.name"></button>
+                </template>
+            </div>
+
+            <div class="picker-path">
+                <button class="icon-btn" @click="$store.picker.up()" :disabled="!$store.picker.path">&uarr; hoch</button>
+                <input type="text" class="text-input" :value="$store.picker.path"
+                       @keydown.enter="$store.picker.navigate($event.target.value)"
+                       placeholder="Pfad eingeben und Enter drücken">
+                <button class="icon-btn" x-show="$store.picker.mode === 'folder'" :disabled="!$store.picker.path"
+                        @click="$store.picker.showNewFolder = !$store.picker.showNewFolder">Neuer Ordner</button>
+            </div>
+
+            <div class="input-row" x-show="$store.picker.showNewFolder" style="margin-bottom: 6px;">
+                <input type="text" class="text-input" placeholder="Name des neuen Ordners"
+                       x-model="$store.picker.newFolderName" @keydown.enter="$store.picker.createFolder()">
+                <button class="btn btn-sm" @click="$store.picker.createFolder()">Anlegen</button>
+            </div>
+
+            <div x-show="$store.picker.error" class="error compact" x-text="$store.picker.error"></div>
+
+            <div class="picker-list">
+                <div x-show="$store.picker.loading" class="muted pad">Lade...</div>
+                <div x-show="!$store.picker.loading && $store.picker.entries.length === 0" class="muted pad">Leer.</div>
+                <template x-for="entry in $store.picker.entries" :key="entry.path">
+                    <div class="picker-entry"
+                         :class="{ 'selected': $store.picker.selected === entry.path && !entry.is_dir }"
+                         @click="$store.picker.clickEntry(entry)"
+                         @dblclick="!entry.is_dir && $store.picker.choose()">
+                        <span class="picker-icon" x-text="entry.is_dir ? '▸' : '·'"></span>
+                        <span x-text="entry.name"></span>
+                    </div>
+                </template>
+            </div>
+
+            <div class="modal-foot">
+                <span class="muted small picker-selected"
+                      x-text="$store.picker.selected ? $store.picker.selected : (($store.picker.mode === 'file') ? 'Datei auswählen' : '')"></span>
+                <button class="btn" @click="$store.picker.close()">Abbrechen</button>
+                <button class="btn btn-primary" :disabled="!$store.picker.selected" @click="$store.picker.choose()"
+                        x-text="$store.picker.mode === 'folder' ? 'Diesen Ordner wählen' : 'Auswählen'"></button>
+            </div>
+        </div>
     </div>
+</div>
 
-    <script src="/js/app.js"></script>
+<script src="/js/app.js"></script>
 </body>
 </html>

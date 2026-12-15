@@ -381,6 +381,57 @@ def get_project_run(project_id, run_id):
         return jsonify({'error': str(e)}), 500
 
 
+def _open_in_file_manager(path: Path):
+    """Open a folder in the system's file manager."""
+    if sys.platform.startswith('win'):
+        os.startfile(str(path))
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['open', str(path)])
+    else:
+        subprocess.Popen(['xdg-open', str(path)])
+
+
+@api_bp.route('/projects/<project_id>/folder', methods=['GET'])
+def get_project_folder(project_id):
+    """GET /api/projects/<id>/folder - Where the project's runs are stored."""
+    try:
+        if not _project_manager:
+            return jsonify({'error': 'Project manager not initialized'}), 500
+        info = _project_manager.get_folder_info(project_id)
+        if info is None:
+            return jsonify({'error': 'Project not found'}), 404
+        return jsonify(info)
+    except Exception as e:
+        logger.error(f"Error reading folder of {project_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@api_bp.route('/projects/<project_id>/open-folder', methods=['POST'])
+def open_project_folder(project_id):
+    """POST /api/projects/<id>/open-folder - Open the project folder.
+
+    The path comes from the stored project, never from the request.
+    """
+    try:
+        if not _project_manager:
+            return jsonify({'error': 'Project manager not initialized'}), 500
+        info = _project_manager.get_folder_info(project_id)
+        if info is None:
+            return jsonify({'error': 'Project not found'}), 404
+        if not info['effective']:
+            return jsonify({'error': 'No project folder configured. Runs use '
+                            'a temporary folder.'}), 404
+        path = Path(info['effective'])
+        if not path.is_dir():
+            return jsonify({'error': 'The folder does not exist yet. It is '
+                            'created with the first run.'}), 404
+        _open_in_file_manager(path)
+        return jsonify({'message': 'Folder opened', 'path': str(path)})
+    except Exception as e:
+        logger.error(f"Error opening folder of {project_id}: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
 @api_bp.route('/projects/<project_id>/runs/<run_id>/open-folder',
               methods=['POST'])
 def open_run_folder(project_id, run_id):
@@ -409,12 +460,7 @@ def open_run_folder(project_id, run_id):
                 'error': f'Folder no longer exists: {folder}'
             }), 404
 
-        if sys.platform.startswith('win'):
-            os.startfile(str(path))
-        elif sys.platform == 'darwin':
-            subprocess.Popen(['open', str(path)])
-        else:
-            subprocess.Popen(['xdg-open', str(path)])
+        _open_in_file_manager(path)
 
         return jsonify({'message': 'Folder opened', 'path': str(path)})
 

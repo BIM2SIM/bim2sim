@@ -37,7 +37,8 @@
     "weather_file_path": "test/resources/weather_files/DEU_Koln.105130_IWEC.epw"
   },
   "notes": "Based on examples/e2_complex_project_energyplus.py. Requires a working EnergyPlus installation with ep_install_path set correctly (see Advanced Settings) since run_full_simulation is enabled. The original example set weather_file_path to the .mos variant, which appears to be a copy-paste inconsistency since EnergyPlus requires .epw; this template uses the .epw file instead. Decisions such as space boundary generator, proxy handling and construction year are no longer pre-answered here -- they will appear as interactive decisions in the Decisions tab when the project is executed, since the GUI uses the WebGUIDecisionHandler instead of the DebugDecisionHandler used in the original script.",
-  "updated_at": "2026-12-02T11:35:18.163776",
+  "updated_at": "2026-12-15T10:22:25.194728",
   "decision_set": "20261201_101953_4f2c8e22",
-  "decision_mode": "prefill"
+  "decision_mode": "prefill",
+  "project_dir": "D:\\bim2sim_runs"
 }
